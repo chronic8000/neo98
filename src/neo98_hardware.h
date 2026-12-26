@@ -13,11 +13,15 @@ namespace Neo98Hardware
 {
 constexpr char Maker[] = "NEO98";
 // The machine Windows runs on, as the System Properties name it: the Mac
-// with Apple silicon or the Linux PC this build of the host is for.
+// with Apple silicon, the Windows PC, or the Linux PC this build of the host is for.
 #if defined(__APPLE__)
 #define NEO98_HARDWARE_MODEL "ARM64 Mac"
 #define NEO98_HARDWARE_HOSTS "ARM64 Macs"
 #define NEO98_HARDWARE_GPU "Metal"
+#elif defined(_WIN32)
+#define NEO98_HARDWARE_MODEL "Windows PC"
+#define NEO98_HARDWARE_HOSTS "Windows PCs"
+#define NEO98_HARDWARE_GPU "Vulkan"
 #else
 #define NEO98_HARDWARE_MODEL "Linux PC"
 #define NEO98_HARDWARE_HOSTS "Linux PCs"
@@ -52,7 +56,7 @@ constexpr char DisplayDriverFile[] = "framebuf.drv";
 constexpr char DisplayVdd[] = "*vdd,*vflatd";
 // What a mini driver writes under INFO of its driver key and the DirectX
 // diagnosis shows: the pictures are drawn with Metal on the Mac, with Vulkan
-// on Linux.
+// on Windows and Linux.
 constexpr char DisplayChip[] = "NEO98 " NEO98_HARDWARE_GPU;
 constexpr char DisplayDac[] = "Internal";
 constexpr char DisplayRevision[] = "1";

@@ -25,6 +25,7 @@ import hashlib
 import json
 import os
 import pickle
+import shutil
 import re
 import struct
 import subprocess
@@ -33,7 +34,9 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-DWARFDUMP = os.environ.get('NEO98_DWARFDUMP') or '/opt/homebrew/opt/llvm/bin/llvm-dwarfdump'
+DWARFDUMP = os.environ.get('NEO98_DWARFDUMP') or (
+    shutil.which('llvm-dwarfdump') or r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe'
+    if sys.platform == 'win32' else '/opt/homebrew/opt/llvm/bin/llvm-dwarfdump')
 CACHE = ROOT / 'build/native-app/state-layout-cache'
 RULES = Path(os.environ.get('NEO98_STATE_RULES') or ROOT / 'src/state_rules')
 
@@ -1023,7 +1026,7 @@ def check_and_write(binary, output, types, variables, rules, quiet=False):
                       for address, name, obj in sorted(program_symbols(binary))]
     header = struct.pack('<8sIIIII', b'A98LAY04', len(type_records), len(field_records), len(variable_records),
                          len(symbol_records), len(strings))
-    if sys.platform.startswith('linux'):
+    if sys.platform.startswith('linux') or sys.platform == 'win32':
         uuid = build_identity(binary)
     else:
         identity = subprocess.run(['dwarfdump', '--uuid', str(binary)], capture_output=True, text=True, check=True).stdout.split()
@@ -1135,7 +1138,7 @@ def program_symbols(binary):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--binary', type=Path, default=ROOT / 'build/native-app/neo98-host')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'build/native-app' / ('neo98-host.exe' if sys.platform == 'win32' else 'neo98-host'))
     parser.add_argument('--output', type=Path)
     parser.add_argument('--stats', action='store_true')
     parser.add_argument('--show', help='print the types and variables whose name holds this text, and stop')
@@ -1165,6 +1168,10 @@ def main():
 
 if sys.platform.startswith('linux'):
     from state_layout_elf import install
+    install(sys.modules[__name__])
+elif sys.platform == 'win32':
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from state_layout_pe import install
     install(sys.modules[__name__])
 
 if __name__ == '__main__':

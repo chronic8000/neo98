@@ -4,6 +4,20 @@
 // (Buffers, neo98-kms). Both share the renderer's queue and command fence. A
 // semaphore per swapchain image stays alive until reacquire.
 #pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <vector>
+#ifdef _WIN32
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <vulkan/vulkan_win32.h>
+#else
 #include <X11/Xlib.h>
 #include <linux/dma-buf.h>
 #include <sys/ioctl.h>
@@ -11,6 +25,7 @@
 #include <vulkan/vulkan_xlib.h>
 #undef None
 #undef Status
+#endif
 namespace HostVulkan::Presentation
 {
 // The pass that draws the guest's picture into an image of the screen.
@@ -237,12 +252,20 @@ class Desktop final : public Painter
         return true;
     }
   public:
-    bool Open(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, VkQueue q, unsigned fam, void *display, unsigned long window)
+    bool Open(VkInstance inst, VkPhysicalDevice phys, VkDevice dev, VkQueue q, unsigned fam, void *display, unsigned long long window)
     {
         instance = inst; physical = phys; device = dev; queue = q; family = fam;
+#ifdef _WIN32
+        (void)display;
+        VkWin32SurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
+        info.hinstance = GetModuleHandleW(nullptr);
+        info.hwnd = reinterpret_cast<HWND>(window);
+        if (!Good(vkCreateWin32SurfaceKHR(instance, &info, nullptr, &surface), "surface")) return false;
+#else
         VkXlibSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
         info.dpy = static_cast<Display *>(display); info.window = window;
         if (!Good(vkCreateXlibSurfaceKHR(instance, &info, nullptr, &surface), "surface")) return false;
+#endif
         VkBool32 supported = VK_FALSE;
         if (!Good(vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, surface, &supported), "queue") || !supported) return false;
         if (!MakeLayout()) return false;
@@ -288,6 +311,22 @@ class Desktop final : public Painter
 // one it shows and the one that is drawn. They leave as dmabufs (XRGB8888);
 // the fence of the drawing goes into the buffer, so the flip waits for the
 // GPU and nobody else does.
+#ifdef _WIN32
+// The Windows host presents through a Win32 swapchain. dmabuf scanout stays
+// on the Linux display path, and the screen-buffer interface is unused here.
+class Buffers final : public Painter
+{
+  public:
+    static constexpr const char *InstanceExtensions[1] = {""};
+    static constexpr const char *DeviceExtensions[1] = {""};
+    bool Open(VkInstance, VkPhysicalDevice, VkDevice, VkQueue, unsigned, unsigned, unsigned,
+              const std::vector<uint64_t> &, bool) { return false; }
+    void Next() {}
+    void Record(VkCommandBuffer, VkImageView, const VkViewport &, const unsigned *) {}
+    VkSemaphore Finished() const { return VK_NULL_HANDLE; }
+    bool Take(ScreenBuffer &, bool &) { return false; }
+};
+#else
 class Buffers final : public Painter
 {
     struct Picture
@@ -465,4 +504,5 @@ class Buffers final : public Painter
         return true;
     }
 };
+#endif
 }

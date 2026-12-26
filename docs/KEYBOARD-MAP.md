@@ -29,7 +29,8 @@ host. The host decides once, when the machine starts
    value is reported and ignored.
 2. The layout of the session the host has its window in, as SDL keeps it: on
    Linux the XKB keymap of the X11 or Wayland session with its active group,
-   on macOS the current input source. The host reads what four keys give
+   on macOS the current input source, and on Windows the layout of the
+   session SDL reports. The host reads what four keys give
    without a modifier, the keys right of T, right of 0, right of L and left of
    Backspace:
    z, sharp s and o umlaut is German (also the Austrian layout, which has the

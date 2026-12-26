@@ -12,7 +12,15 @@
 #include <memory>
 #include <vector>
 #include <unordered_map>
+#ifdef _WIN32
+#define VK_USE_PLATFORM_WIN32_KHR
+#endif
+#include <algorithm>
+#include <cstring>
 #include <vulkan/vulkan.h>
+#ifdef _WIN32
+#include <vulkan/vulkan_win32.h>
+#endif
 #ifndef NEO98_VULKAN_SHADERS_HEADER
 #define NEO98_VULKAN_SHADERS_HEADER "../build/generated/vulkan_shaders.h"
 #endif
@@ -1168,15 +1176,24 @@ class Vulkan final : public Gpu::Backend
         vkEnumerateInstanceExtensionProperties(nullptr, &extension_count, nullptr);
         std::vector<VkExtensionProperties> available(extension_count);
         vkEnumerateInstanceExtensionProperties(nullptr, &extension_count, available.data());
-        auto extension = [&](const char *name) { return std::any_of(available.begin(), available.end(),
+        auto extension = [&](const char *name) { return name && std::any_of(available.begin(), available.end(),
             [&](auto &e) { return !strcmp(e.extensionName, name); }); };
         std::vector<const char *> extensions;
+#ifdef _WIN32
+        if (extension(VK_KHR_SURFACE_EXTENSION_NAME) && extension(VK_KHR_WIN32_SURFACE_EXTENSION_NAME))
+        {
+            extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_WIN32_SURFACE_EXTENSION_NAME};
+            presentation_support = true;
+        }
+        buffer_support = false;
+#else
         if (extension(VK_KHR_SURFACE_EXTENSION_NAME) && extension(VK_KHR_XLIB_SURFACE_EXTENSION_NAME))
         {
             extensions = {VK_KHR_SURFACE_EXTENSION_NAME, VK_KHR_XLIB_SURFACE_EXTENSION_NAME};
             presentation_support = true;
         }
         buffer_support = std::all_of(std::begin(Presentation::Buffers::InstanceExtensions), std::end(Presentation::Buffers::InstanceExtensions), extension);
+#endif
         if (buffer_support)
             extensions.insert(extensions.end(), std::begin(Presentation::Buffers::InstanceExtensions), std::end(Presentation::Buffers::InstanceExtensions));
         const char *validation = "VK_LAYER_KHRONOS_validation";
@@ -1253,7 +1270,10 @@ class Vulkan final : public Gpu::Backend
         presentation_support &= extension(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
         extensions.clear();
         if (presentation_support) extensions.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
-        buffer_support &= std::all_of(std::begin(Presentation::Buffers::DeviceExtensions), std::end(Presentation::Buffers::DeviceExtensions), extension);
+        // Windows leaves buffer scanout off. The stub lists there hold a null
+        // name, and all_of would pass that name to strcmp.
+        if (buffer_support)
+            buffer_support = std::all_of(std::begin(Presentation::Buffers::DeviceExtensions), std::end(Presentation::Buffers::DeviceExtensions), extension);
         foreign_support = buffer_support && extension(VK_EXT_QUEUE_FAMILY_FOREIGN_EXTENSION_NAME);
         if (buffer_support)
             extensions.insert(extensions.end(), std::begin(Presentation::Buffers::DeviceExtensions), std::end(Presentation::Buffers::DeviceExtensions));
@@ -1979,7 +1999,7 @@ class Vulkan final : public Gpu::Backend
         return true;
     }
   public:
-    bool AttachX11(void *display, unsigned long window)
+    bool AttachX11(void *display, unsigned long long window)
     {
         if (!presentation_support || failed) return false;
         auto made = std::make_unique<Presentation::Desktop>();
@@ -2317,10 +2337,14 @@ Gpu::Backend *Install()
     installed = backend.get();
     return installed;
 }
-bool AttachX11(void *display, unsigned long window)
+bool AttachX11(void *display, unsigned long long window)
 {
     auto *backend = static_cast<Vulkan *>(Install());
     return backend && backend->AttachX11(display, window);
+}
+bool AttachWin32(void *window)
+{
+    return AttachX11(nullptr, reinterpret_cast<unsigned long long>(window));
 }
 bool AttachScreen(unsigned width, unsigned height, const unsigned long long *layouts, unsigned count)
 {

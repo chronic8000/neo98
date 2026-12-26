@@ -29,15 +29,34 @@
 #include <unordered_map>
 #include <cstdio>
 #include <cstring>
+#ifdef _WIN32
+#include "../src/win32/neo98_win32.h"
+#define WIN32_LEAN_AND_MEAN
+#define NOMINMAX
+#include <windows.h>
+#else
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
-#include <vector>
 #include <pthread.h>
+#include <sys/sysctl.h>
+#endif
+#include <vector>
 #include <signal.h>
 #include <sys/mman.h>
-#include <sys/sysctl.h>
 #include <sys/ucontext.h>
 #include <unistd.h>
+
+#ifdef _WIN32
+extern "C" void neo98_fex_install_veh();
+namespace FEXCore::Allocator
+{
+// Darwin toggles MAP_JIT write protection around code-cache edits. Windows
+// keeps the JIT pages writable and executable, so the scope is empty.
+struct NEO98JitWriteScope
+{
+};
+}
+#endif
 
 namespace X86
 {
@@ -99,15 +118,24 @@ uint64_t CycleOffset()
 constexpr unsigned MaxCpus = 64;
 std::atomic<FexCpu *> live[MaxCpus];
 thread_local FexCpu *running = nullptr;
+#ifndef _WIN32
 struct sigaction previous_segv, previous_bus;
+#endif
 
 FEXCore::HostFeatures host_features;
 
 bool Feature(const char *name)
 {
+#ifdef _WIN32
+    // Snapdragon X reports the ARMv8 crypto and atomics the translator asks
+    // about. A missing optional feature only drops that instruction path.
+    (void)name;
+    return true;
+#else
     int value = 0;
     size_t size = sizeof value;
     return sysctlbyname(name, &value, &size, nullptr, 0) == 0 && value;
+#endif
 }
 
 void LogMessage(LogMan::DebugLevels level, const char *message)
@@ -130,7 +158,12 @@ void GlobalInit()
     if (done)
         return;
     done = true;
+#ifdef _WIN32
+    // MapViewOfFile3 needs the 64 KiB allocation granularity, not the 4 KiB page.
+    host_page_bits = 16;
+#else
     host_page_bits = __builtin_ctz((unsigned)getpagesize());
+#endif
     LogMan::Throw::InstallHandler(LogAssert);
     LogMan::Msg::InstallHandler(LogMessage);
     FEXCore::Config::Initialize();
@@ -190,16 +223,45 @@ void GlobalInit()
     f.SupportsI8MM = Feature("hw.optional.arm.FEAT_I8MM");
     f.SupportsPreserveAllABI = 1;
     f.HostType = FEXCore::HostFeatures::HostTypeEnum::Wow64;
+#ifdef _WIN32
+    // MIDR_EL1 is not readable from user mode. Windows stores it as CP 4000.
+    DWORD64 midr = 0;
+    DWORD midr_size = sizeof midr;
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "CP 4000",
+                     RRF_RT_REG_QWORD, nullptr, &midr, &midr_size) == ERROR_SUCCESS && midr)
+        f.CPUMIDRs.push_back(uint32_t(midr));
+    else
+        f.CPUMIDRs.push_back(0);
+    char brand[128] = {};
+    DWORD brand_size = sizeof brand;
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "ProcessorNameString",
+                     RRF_RT_REG_SZ, nullptr, brand, &brand_size) == ERROR_SUCCESS && brand[0])
+    {
+        brand[48] = 0;
+        // The CRT getenv cache does not see SetEnvironmentVariable.
+        _putenv_s("NEO98_CPU_BRAND", brand);
+    }
+#else
     f.CPUMIDRs.push_back(0x610F0000);
+#endif
 
+#ifdef _WIN32
+    neo98_fex_install_veh();
+#else
     struct sigaction action = {};
     action.sa_sigaction = SignalHandler;
     action.sa_flags = SA_SIGINFO;
     sigemptyset(&action.sa_mask);
     sigaction(SIGSEGV, &action, &previous_segv);
     sigaction(SIGBUS, &action, &previous_bus);
+#endif
 }
 
+#ifdef _WIN32
+static inline void pthread_jit_write_protect_np(int) {}
+#endif
+
+#ifndef _WIN32
 void Chain(int signal, siginfo_t *info, void *context)
 {
     const struct sigaction &old = signal == SIGBUS ? previous_bus : previous_segv;
@@ -221,6 +283,7 @@ void Chain(int signal, siginfo_t *info, void *context)
     reset.sa_handler = SIG_DFL;
     sigaction(signal, &reset, nullptr);
 }
+#endif
 
 class FexCpu final : public Cpu
 {
@@ -261,6 +324,12 @@ class FexCpu final : public Cpu
         {
             cpu->MarkCode(start, length);
         }
+#ifdef _WIN32
+        // Lookup caches are reserved and left uncommitted. The first touch has
+        // to commit the page, the way the Windows FEX frontend does.
+        void MarkOvercommitRange(uint64_t start, uint64_t length) override;
+        void UnmarkOvercommitRange(uint64_t start, uint64_t length) override;
+#endif
         // A block that found its bytes changed drops itself.
         void InvalidateGuestCodeRange(FEXCore::Core::InternalThreadState *, uint64_t start, uint64_t length) override
         {
@@ -406,7 +475,11 @@ class FexCpu final : public Cpu
         if (access_emulations && access_emulations != MAP_FAILED)
             munmap(access_emulations, WindowBytes);
         for (auto &entry : side)
+#ifdef _WIN32
+            neo98_aligned_free(entry.second);
+#else
             free(entry.second);
+#endif
         if (pages)
             munmap(pages, GuestPages);
         if (has_side && has_side != MAP_FAILED)
@@ -625,23 +698,29 @@ class FexCpu final : public Cpu
     }
     bool Alias(uint8_t *target, uint8_t *source, uint64_t bytes)
     {
+#ifdef _WIN32
+        return neo98_map_alias(target, source, size_t(bytes)) == 0;
+#else
         mach_vm_address_t address = reinterpret_cast<mach_vm_address_t>(target);
         vm_prot_t current = 0, maximum = 0;
         return mach_vm_remap(mach_task_self(), &address, bytes, 0, VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, mach_task_self(),
                              reinterpret_cast<mach_vm_address_t>(source), FALSE, &current, &maximum,
                              VM_INHERIT_NONE) == KERN_SUCCESS;
+#endif
     }
     // Fresh zero bytes for a run of host pages, in both views.
+    // One host page at a time: a Windows placeholder split leaves each
+    // released page as its own reservation, and a fixed map cannot span two.
     bool BackPrivate(uint64_t first, uint64_t count)
     {
-        const uint64_t bytes = count << host_page_bits;
-        if (mmap(WindowHost(first), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
-            return false;
-        if (!Alias(DirectHost(first), WindowHost(first), bytes))
-            return false;
-        mprotect(DirectHost(first), bytes, PROT_READ | PROT_WRITE);
+        const uint64_t bytes = HostPageBytes();
         for (uint64_t h = first; h < first + count; ++h)
         {
+            if (mmap(WindowHost(h), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
+                return false;
+            if (!Alias(DirectHost(h), WindowHost(h), bytes))
+                return false;
+            mprotect(DirectHost(h), bytes, PROT_READ | PROT_WRITE);
             host_backed[h] = 1;
             host_prot[h] = PROT_READ | PROT_WRITE;
             shared_source.erase(h);
@@ -672,7 +751,11 @@ class FexCpu final : public Cpu
         auto found = side.find(page);
         if (found == side.end())
             return;
+#ifdef _WIN32
+        neo98_aligned_free(found->second);
+#else
         free(found->second);
+#endif
         side.erase(found);
     }
     void UpdateSide(uint64_t h)
@@ -2949,10 +3032,64 @@ void SignalHandler(int signal, siginfo_t *info, void *context)
         break;
     }
     if (Debug())
+    {
         fprintf(stderr, "FEXCPU unhandled signal %d address=%llx pc=%llx\n", signal, (unsigned long long)address,
                 (unsigned long long)uc->uc_mcontext->__ss.__pc);
+    }
+#ifndef _WIN32
     Chain(signal, info, context);
+#endif
 }
+
+#ifdef _WIN32
+std::mutex overcommit_lock;
+std::vector<std::pair<uint64_t, uint64_t>> overcommit_ranges;
+
+void FexCpu::Syscalls::MarkOvercommitRange(uint64_t start, uint64_t length)
+{
+    if (!length)
+        return;
+    std::lock_guard<std::mutex> guard(overcommit_lock);
+    overcommit_ranges.push_back({start, start + length});
+}
+
+void FexCpu::Syscalls::UnmarkOvercommitRange(uint64_t start, uint64_t length)
+{
+    std::lock_guard<std::mutex> guard(overcommit_lock);
+    const uint64_t end = start + length;
+    overcommit_ranges.erase(std::remove(overcommit_ranges.begin(), overcommit_ranges.end(), std::pair<uint64_t, uint64_t>{start, end}),
+                            overcommit_ranges.end());
+}
+
+// Commit the faulting lookup-cache page so the access can be retried.
+extern "C" int neo98_fex_commit_overcommit(uint64_t address)
+{
+    uint64_t end = 0;
+    {
+        std::lock_guard<std::mutex> guard(overcommit_lock);
+        for (const auto &range : overcommit_ranges)
+        {
+            if (address >= range.first && address < range.second)
+            {
+                end = range.second;
+                break;
+            }
+        }
+    }
+    if (!end)
+        return 0;
+    constexpr uint64_t page_mask = 4095, max_commit = 64 * 1024;
+    const uint64_t page = address & ~page_mask;
+    const uint64_t bytes = end - page < max_commit ? end - page : max_commit;
+    return VirtualAlloc(reinterpret_cast<void *>(page), size_t(bytes), MEM_COMMIT, PAGE_READWRITE) != nullptr;
+}
+
+// The vectored handler fills the Darwin-shaped context the fault path reads.
+extern "C" void neo98_fex_signal(int signal, siginfo_t *info, void *context)
+{
+    SignalHandler(signal, info, context);
+}
+#endif
 
 unsigned CreateFexCpu(Cpu *&cpu)
 {

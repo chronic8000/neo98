@@ -8,7 +8,9 @@ namespace HostVulkan
 Gpu::Backend *Install();
 // Optional desktop presentation on the SDL X11 child. Other hosts and native
 // Wayland keep their existing presentation path. Detach before destroying it.
-bool AttachX11(void *display, unsigned long window);
+bool AttachX11(void *display, unsigned long long window);
+// Windows desktop presentation on the SDL window's HWND.
+bool AttachWin32(void *window);
 // The same for a host that owns the screen: buffers of the screen's size, in
 // one of the layouts (DRM format modifiers) its display engine shows.
 struct ScreenBuffer

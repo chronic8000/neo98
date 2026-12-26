@@ -54,7 +54,8 @@ LIBRARY_NAME = 'libdosbox-pure.a'
 # The same objects as a dynamic library that exports the libretro entry points
 # and the shared state alone. The host loads one copy of it per DOS session,
 # because the core keeps its machine in globals.
-DYLIB_NAME = 'libdosbox-pure.so' if sys.platform.startswith('linux') else 'libdosbox-pure.dylib'
+DYLIB_NAME = ('dosbox-pure.dll' if sys.platform == 'win32' else
+              'libdosbox-pure.so' if sys.platform.startswith('linux') else 'libdosbox-pure.dylib')
 EXPORTS = ['_retro_set_environment', '_retro_set_video_refresh', '_retro_set_audio_sample',
            '_retro_set_audio_sample_batch', '_retro_set_input_poll', '_retro_set_input_state', '_retro_init',
            '_retro_deinit', '_retro_load_game', '_retro_unload_game', '_retro_run', '_retro_get_system_av_info',
@@ -81,11 +82,14 @@ FLAGS = ['-std=gnu++11', '-O2', '-flto', '-DNDEBUG', '-fomit-frame-pointer', '-f
          '-Wno-unknown-warning-option', '-Wno-deprecated-declarations', '-Wno-deprecated',
          '-D__LIBRETRO__', '-D_FILE_OFFSET_BITS=64', '-pthread',
          '-fno-ident', '-ffunction-sections']
-if sys.platform.startswith('linux'):
+if sys.platform.startswith('linux') or sys.platform == 'win32':
     sys.path.insert(0, str(ROOT))
     import neo98
     CXX = shutil.which('clang++', path=neo98.tool_environment()['PATH'])
     FLAGS += ['-fPIC']
+if sys.platform == 'win32':
+    DYLIB_NAME = 'dosbox-pure.dll'
+    FLAGS += ['-ffixed-x18', '-DWIN32', '-D_WIN32', '-include', str(ROOT / 'tools/dosbox_windows_prelude.h')]
 
 
 def replace_once(text, marker, replacement):
@@ -2105,7 +2109,7 @@ def sources():
     src/*/*.cpp and src/*/*/*.cpp, relative to the tree."""
     names = []
     for pattern in ('*.cpp', 'src/*.cpp', 'src/*/*.cpp', 'src/*/*/*.cpp'):
-        names += [str(p.relative_to(SOURCE)) for p in SOURCE.glob(pattern)]
+        names += [p.relative_to(SOURCE).as_posix() for p in SOURCE.glob(pattern)]
     return sorted(names)
 
 
@@ -2214,7 +2218,9 @@ def clone_tree(target):
     # that shares main's imports), cp -R would copy the link, and the patches
     # would then be written into the pinned source itself.
     origin = SOURCE.resolve()
-    if subprocess.run(['cp', '-Rc', str(origin), str(target)], capture_output=True).returncode:
+    if sys.platform == 'win32':
+        shutil.copytree(origin, target)
+    elif subprocess.run(['cp', '-Rc', str(origin), str(target)], capture_output=True).returncode:
         subprocess.run(['cp', '-R', str(origin), str(target)], check=True, capture_output=True)
     if target.is_symlink() or target.resolve() == origin:
         raise SystemExit(f'{target} is not a copy of {origin}; refusing to patch the pinned source')
@@ -2285,20 +2291,27 @@ def library(force=False, jobs=None):
     result.parent.mkdir(parents=True, exist_ok=True)
     if result.exists():
         result.unlink()
-    archiver = 'llvm-ar' if sys.platform.startswith('linux') else 'ar'
+    archiver = 'llvm-ar' if sys.platform.startswith('linux') or sys.platform == 'win32' else 'ar'
     subprocess.run([archiver, 'rcs', str(result), *map(str, built)], check=True,
                    env=neo98.tool_environment() if sys.platform.startswith('linux') else environment)
     dylib = OUT / 'lib' / DYLIB_NAME
     exports = OUT / 'lib' / 'exports.txt'
-    if sys.platform.startswith('linux'):
+    if sys.platform.startswith('linux') or sys.platform == 'win32':
         exports.write_text('{ global: ' + ' '.join(name[1:] + ';' for name in EXPORTS) + ' local: *; };\n')
     else:
         exports.write_text('\n'.join(EXPORTS) + '\n')
-    temporary = dylib.with_suffix(f'.{os.getpid()}.dylib')
-    link_flags = ['-shared', '-fuse-ld=lld', '-Wl,-Bsymbolic', '-Wl,--version-script=' + str(exports)] if sys.platform.startswith('linux') else [
-        '-dynamiclib', '-Wl,-exported_symbols_list,' + str(exports), '-install_name', '@rpath/' + DYLIB_NAME]
-    subprocess.run([CXX, *link_flags, '-pthread', '-flto', '-O2', *map(str, built), '-o', str(temporary)], check=True,
-                   env=neo98.tool_environment() if sys.platform.startswith('linux') else environment)
+    temporary = dylib.with_name(f'{dylib.stem}.{os.getpid()}{dylib.suffix}')
+    if sys.platform == 'win32':
+        link_flags = ['-shared', '-fuse-ld=lld', '-Wl,--export-all-symbols']
+    elif sys.platform.startswith('linux'):
+        link_flags = ['-shared', '-fuse-ld=lld', '-Wl,-Bsymbolic', '-Wl,--version-script=' + str(exports)]
+    else:
+        link_flags = ['-dynamiclib', '-Wl,-exported_symbols_list,' + str(exports), '-install_name', '@rpath/' + DYLIB_NAME]
+    link_libs = ['-lws2_32', '-lwinmm'] if sys.platform == 'win32' else []
+    sys.path.insert(0, str(ROOT / 'tools'))
+    from native_build import run_tool
+    run_tool([CXX, *link_flags, '-pthread', '-flto', '-O2', *map(str, built), *link_libs, '-o', str(temporary)], check=True,
+             env=neo98.tool_environment() if sys.platform.startswith('linux') or sys.platform == 'win32' else environment)
     os.replace(temporary, dylib)
     stamp_path.write_text(json.dumps({'identity': want,
                                       'version': json.loads((SOURCE / 'neo98-import.json').read_text())['version'],
