@@ -243,13 +243,14 @@ bool MapSeamless(const std::map<unsigned, SeamlessWindow> &windows, Uint32 windo
     return false;
 }
 
-unsigned UsbModifiers(SDL_Keymod mods, bool german)
+unsigned UsbModifiers(SDL_Keymod mods, unsigned language)
 {
     unsigned usb = (mods & KMOD_LCTRL ? 1 : 0) | (mods & KMOD_LSHIFT ? 2 : 0) |
                    (mods & KMOD_LALT ? 4 : 0) | (mods & KMOD_LGUI ? 8 : 0) |
                    (mods & KMOD_RCTRL ? 16 : 0) | (mods & KMOD_RSHIFT ? 32 : 0) |
                    (mods & KMOD_RALT ? 64 : 0) | (mods & KMOD_RGUI ? 128 : 0);
-    if (german && (mods & KMOD_RALT))
+    // AltGr is Ctrl and Alt on every layout but US English, as on Linux.
+    if (language != 0x409 && (mods & KMOD_RALT))
         usb |= 1;
     return usb;
 }
@@ -661,7 +662,7 @@ int main(int argc, char **argv)
     X86::HostClipboard::SetProvider(&provider);
     OfferHostClipboard(clip);
 
-    const bool german = HostKeymap::German();
+    const unsigned language = HostKeymap::Language();
     bool running = true, paused = false, seamless = options.seamless, fullscreen = options.fullscreen;
     bool reboot = false, exitwindows_reboot = false, dos_mode_next = false, dos_mode_end = false;
     unsigned buttons = 0;
@@ -708,8 +709,8 @@ int main(int argc, char **argv)
                     X86::Application::PauseMachine(paused);
                     continue;
                 }
-                session.app->KeyboardModifiers(UsbModifiers(SDL_GetModState(), german));
-                auto key = UsbKeys::Map(event.key.keysym.scancode, german, SDL_GetModState() & KMOD_NUM);
+                session.app->KeyboardModifiers(UsbModifiers(SDL_GetModState(), language));
+                auto key = UsbKeys::Map(event.key.keysym.scancode, language, SDL_GetModState() & KMOD_NUM);
                 if (key.vk)
                 {
                     session.app->RawKey(key.vk, 0, event.type == SDL_KEYDOWN, key.scan, key.extended);
