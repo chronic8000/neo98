@@ -12,6 +12,7 @@
 
 #include <deque>
 #include <string>
+#include <vector>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -21,8 +22,76 @@ namespace
 {
 std::deque<int> commands;
 WNDPROC previous_proc = nullptr;
+HMENU audio_out_menu = nullptr;
+HMENU audio_in_menu = nullptr;
+HMENU controllers_menu = nullptr;
+std::string active_audio_out;
+std::string active_audio_in;
+
+void PopulateControllersMenu(HMENU menu)
+{
+    if (!menu)
+        return;
+    while (GetMenuItemCount(menu) > 0)
+        DeleteMenu(menu, 0, MF_BYPOSITION);
+    if (!SDL_WasInit(SDL_INIT_JOYSTICK))
+        SDL_InitSubSystem(SDL_INIT_JOYSTICK);
+    SDL_JoystickUpdate();
+    const int count = SDL_NumJoysticks();
+    if (count <= 0)
+    {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"No controllers detected");
+        return;
+    }
+    for (int i = 0; i < count && i < 16; ++i)
+    {
+        const char *name = SDL_JoystickNameForIndex(i);
+        char line[256];
+        snprintf(line, sizeof line, "Joystick %d: %s", i + 1, name && *name ? name : "Controller");
+        const int wide_len = MultiByteToWideChar(CP_UTF8, 0, line, -1, nullptr, 0);
+        std::wstring label(size_t(wide_len > 0 ? wide_len : 1), L'\0');
+        if (wide_len > 0)
+            MultiByteToWideChar(CP_UTF8, 0, line, -1, &label[0], wide_len);
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, label.c_str());
+    }
+}
+
+void PopulateAudioMenu(HMENU menu, int is_capture, int base_id, const std::string &active)
+{
+    if (!menu)
+        return;
+    while (GetMenuItemCount(menu) > 0)
+        DeleteMenu(menu, 0, MF_BYPOSITION);
+    AppendMenuW(menu, MF_STRING | (active.empty() ? MF_CHECKED : 0), base_id, L"System default");
+    if (!SDL_WasInit(SDL_INIT_AUDIO))
+        SDL_InitSubSystem(SDL_INIT_AUDIO);
+    const int count = SDL_GetNumAudioDevices(is_capture);
+    for (int i = 0; i < count && i < 64; ++i)
+    {
+        const char *name = SDL_GetAudioDeviceName(i, is_capture);
+        if (!name || !*name)
+            continue;
+        const int wide_len = MultiByteToWideChar(CP_UTF8, 0, name, -1, nullptr, 0);
+        std::wstring label(size_t(wide_len > 0 ? wide_len : 1), L'\0');
+        if (wide_len > 0)
+            MultiByteToWideChar(CP_UTF8, 0, name, -1, &label[0], wide_len);
+        const UINT flags = MF_STRING | (active == name ? MF_CHECKED : 0);
+        AppendMenuW(menu, flags, UINT_PTR(base_id + 1 + i), label.c_str());
+    }
+}
+
 LRESULT CALLBACK HostProc(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
 {
+    if (message == WM_INITMENUPOPUP)
+    {
+        HMENU popup = reinterpret_cast<HMENU>(wparam);
+        if (popup == audio_out_menu)
+            PopulateAudioMenu(audio_out_menu, 0, NEO98_WIN_AUDIO_OUT_BASE, active_audio_out);
+        else if (popup == audio_in_menu)
+            PopulateAudioMenu(audio_in_menu, 1, NEO98_WIN_AUDIO_IN_BASE, active_audio_in);
+        else if (popup == controllers_menu)
+            PopulateControllersMenu(controllers_menu);
+    }
     if (message == WM_COMMAND && HIWORD(wparam) == 0)
     {
         commands.push_back(int(LOWORD(wparam)));
@@ -52,11 +121,26 @@ extern "C" void neo98_win_install_menu(void *sdl_window)
     AppendMenuW(machine, MF_STRING, NEO98_WIN_PAUSE, L"Pause");
     AppendMenuW(machine, MF_STRING, NEO98_WIN_SEAMLESS, L"Seamless windows");
     AppendMenuW(machine, MF_STRING, NEO98_WIN_FULLSCREEN, L"Fullscreen");
+    AppendMenuW(machine, MF_STRING, NEO98_WIN_MOUSE_RELEASE, L"Release mouse");
     AppendMenuW(machine, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(machine, MF_STRING, NEO98_WIN_DRIVE_D, L"Choose drive D...");
     AppendMenuW(machine, MF_STRING, NEO98_WIN_CD_IMAGE, L"Mount ISO or CUE as CD-ROM...");
     AppendMenuW(machine, MF_STRING, NEO98_WIN_CD_FOLDER, L"Mount folder as CD-ROM...");
     AppendMenuW(machine, MF_STRING, NEO98_WIN_CD_EJECT, L"Eject CD-ROM");
+    AppendMenuW(machine, MF_SEPARATOR, 0, nullptr);
+    audio_out_menu = CreatePopupMenu();
+    audio_in_menu = CreatePopupMenu();
+    AppendMenuW(machine, MF_POPUP, UINT_PTR(audio_out_menu), L"Audio output");
+    AppendMenuW(machine, MF_POPUP, UINT_PTR(audio_in_menu), L"Audio input");
+    AppendMenuW(machine, MF_STRING, NEO98_WIN_MIDI_SOUNDFONT, L"MIDI SoundFont (.sf2)...");
+    AppendMenuW(machine, MF_STRING, NEO98_WIN_MIDI_BUILTIN, L"Use built-in MIDI synth");
+    controllers_menu = CreatePopupMenu();
+    AppendMenuW(machine, MF_POPUP, UINT_PTR(controllers_menu), L"Controllers");
+    AppendMenuW(machine, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(machine, MF_STRING, NEO98_WIN_COPY_FILE, L"Copy file(s) to Desktop...");
+    AppendMenuW(machine, MF_STRING, NEO98_WIN_COPY_FOLDER, L"Copy folder to Desktop...");
+    AppendMenuW(machine, MF_STRING, NEO98_WIN_OPEN_DRIVE_C, L"Open Drive C: folder...");
+    AppendMenuW(machine, MF_STRING, NEO98_WIN_OPEN_CRASH_REPORTS, L"Open crash reports...");
     AppendMenuW(machine, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(machine, MF_STRING, NEO98_WIN_SAVE_STATE, L"Save state");
     AppendMenuW(machine, MF_STRING, NEO98_WIN_LOAD_STATE, L"Load last state");
@@ -68,7 +152,25 @@ extern "C" void neo98_win_install_menu(void *sdl_window)
     AppendMenuW(machine, MF_STRING, NEO98_WIN_QUIT, L"Exit");
     AppendMenuW(bar, MF_POPUP, UINT_PTR(machine), L"Machine");
     SetMenu(hwnd, bar);
+    DragAcceptFiles(hwnd, TRUE);
     previous_proc = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(hwnd, GWLP_WNDPROC, LONG_PTR(HostProc)));
+}
+
+extern "C" void neo98_win_set_menu_checks(void *sdl_window, int paused, int seamless, int fullscreen)
+{
+    HWND hwnd = WindowOf(sdl_window);
+    HMENU bar = hwnd ? GetMenu(hwnd) : nullptr;
+    if (!bar)
+        return;
+    CheckMenuItem(bar, NEO98_WIN_PAUSE, MF_BYCOMMAND | (paused ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(bar, NEO98_WIN_SEAMLESS, MF_BYCOMMAND | (seamless ? MF_CHECKED : MF_UNCHECKED));
+    CheckMenuItem(bar, NEO98_WIN_FULLSCREEN, MF_BYCOMMAND | (fullscreen ? MF_CHECKED : MF_UNCHECKED));
+}
+
+extern "C" void neo98_win_set_audio_devices(const char *output_name, const char *input_name)
+{
+    active_audio_out = output_name ? output_name : "";
+    active_audio_in = input_name ? input_name : "";
 }
 
 extern "C" int neo98_win_take_command(void)
@@ -294,6 +396,96 @@ extern "C" int neo98_win_pick_folder(void *sdl_window, char *path, unsigned capa
     const BOOL ok = SHGetPathFromIDListW(item, wide);
     CoTaskMemFree(item);
     return ok && WidePath(wide, path, capacity);
+}
+
+extern "C" int neo98_win_pick_file(void *sdl_window, char *path, unsigned capacity)
+{
+    wchar_t wide[1024] = {};
+    OPENFILENAMEW open{};
+    open.lStructSize = sizeof open;
+    open.hwndOwner = WindowOf(sdl_window);
+    open.lpstrFilter = L"All files\0*.*\0";
+    open.lpstrFile = wide;
+    open.nMaxFile = 1024;
+    open.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    open.lpstrTitle = L"Copy file to Windows 98 Desktop";
+    if (!GetOpenFileNameW(&open))
+        return 0;
+    return WidePath(wide, path, capacity);
+}
+
+extern "C" int neo98_win_pick_files(void *sdl_window, char *paths, unsigned capacity)
+{
+    if (!paths || capacity < 4)
+        return 0;
+    std::vector<wchar_t> wide(16384, L'\0');
+    OPENFILENAMEW open{};
+    open.lStructSize = sizeof open;
+    open.hwndOwner = WindowOf(sdl_window);
+    open.lpstrFilter = L"All files\0*.*\0";
+    open.lpstrFile = wide.data();
+    open.nMaxFile = DWORD(wide.size());
+    open.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_ALLOWMULTISELECT | OFN_EXPLORER;
+    open.lpstrTitle = L"Copy file(s) to Windows 98 Desktop";
+    if (!GetOpenFileNameW(&open))
+        return 0;
+    // Double-NUL terminated list of UTF-8 paths (ends with an empty string).
+    unsigned pos = 0;
+    const wchar_t *first = wide.data();
+    const size_t first_len = wcslen(first);
+    const wchar_t *second = first + first_len + 1;
+    auto push_utf8 = [&](const std::wstring &w) {
+        const int need = WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, nullptr, 0, nullptr, nullptr);
+        if (need <= 0 || pos + unsigned(need) + 1 >= capacity)
+            return false;
+        WideCharToMultiByte(CP_UTF8, 0, w.c_str(), -1, paths + pos, int(capacity - pos), nullptr, nullptr);
+        pos += unsigned(need);
+        return true;
+    };
+    if (!*second)
+    {
+        if (!push_utf8(first))
+            return 0;
+    }
+    else
+    {
+        std::wstring dir(first);
+        if (!dir.empty() && dir.back() != L'\\')
+            dir.push_back(L'\\');
+        for (const wchar_t *p = second; *p; p += wcslen(p) + 1)
+            if (!push_utf8(dir + p))
+                break;
+    }
+    paths[pos] = '\0';
+    return pos > 0;
+}
+
+extern "C" void neo98_win_open_folder(const char *path)
+{
+    if (!path || !*path)
+        return;
+    const int wide_len = MultiByteToWideChar(CP_UTF8, 0, path, -1, nullptr, 0);
+    if (wide_len <= 0)
+        return;
+    std::wstring wide(size_t(wide_len), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, path, -1, &wide[0], wide_len);
+    ShellExecuteW(nullptr, L"open", wide.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+}
+
+extern "C" int neo98_win_pick_soundfont(void *sdl_window, char *path, unsigned capacity)
+{
+    wchar_t wide[1024] = {};
+    OPENFILENAMEW open{};
+    open.lStructSize = sizeof open;
+    open.hwndOwner = WindowOf(sdl_window);
+    open.lpstrFilter = L"SoundFont2 (*.sf2)\0*.sf2\0All files\0*.*\0";
+    open.lpstrFile = wide;
+    open.nMaxFile = 1024;
+    open.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+    open.lpstrTitle = L"Choose MIDI SoundFont (.sf2)";
+    if (!GetOpenFileNameW(&open))
+        return 0;
+    return WidePath(wide, path, capacity);
 }
 
 extern "C" int neo98_win_pick_cd(void *sdl_window, char *path, unsigned capacity)

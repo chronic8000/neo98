@@ -8064,6 +8064,17 @@ bool Render()
     // lock. Leave the request pending.
     if(ScreenLockedElsewhere(CurrentProcess(),CurrentThread()))return false;
     SettleGeometry();
+    // Drain any uncovered windows marked by SettleGeometry outside SetWindowPos
+    // so guest threads (such as Explorer's desktop) wake and erase immediately.
+    unsigned due[64];
+    const unsigned found = TakeSyncPaints(due, 64);
+    for (unsigned i = 0; i < found; ++i)
+    {
+        const HWND hwnd = due[i];
+        if (!IsWindow(hwnd) || !IsVisible(hwnd) || SyncPaintPosted(hwnd)) continue;
+        SetSyncPaintPosted(hwnd, true);
+        PostMessage(hwnd, 0x88, 0, 0);
+    }
     // USER paints in every display mode, clipped to visible regions. An
     // exclusive DirectDraw window covers the screen, leaving no visible area
     // for other windows.

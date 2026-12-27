@@ -59,7 +59,7 @@ struct Application::ExceptionEnvironment {
   if(proc==ExceptionGuardHandler){unsigned lease=app.Allocate(4);if(!lease){app.Fail("SEH dispatcher allocation failed");return 1;}Write(lease,0);unsigned result=Win98Exceptions::Nested(*this,record,frame,lease);dispatcher=Read(lease);app.Free(lease);return result;}
   // Match 's linked guard and cdecl four-argument handler call.
   const unsigned sp=app.Register(Reg::Esp),guard=sp-12,previous=Head();
-  if(guard<StackBottom()||!app.virtual_memory.Access(guard,12,true)){app.Fail("SEH guard exceeds guest stack");return 1;}
+  if(guard<StackBottom()||!app.virtual_memory.Access(guard,12,true)){Terminate(record);return 1;}
   unsigned lease=app.Allocate(4);if(!lease){app.Fail("SEH dispatcher allocation failed");return 1;}Write(lease,0);
   Write(guard,previous);Write(guard+4,ExceptionGuardHandler+(unwinding?16:0));Write(guard+8,frame);Write(app.Teb(),guard);
   unsigned args[]={record,frame,context,lease};bool left=false;

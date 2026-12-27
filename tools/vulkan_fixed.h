@@ -171,6 +171,10 @@ inline Vertex Convert(const unsigned char *p, const Gpu::VertexLayout &f, const 
         if (f.normal >= 0)
             memcpy(n.v, p + f.normal, 12);
         const unsigned blend = s.render[151] <= 3 ? std::min(s.render[151], std::min(f.weights, 3u)) : 0;
+        const bool indexed_blend = s.render[167] && f.last_beta_ubyte4;
+        unsigned char bone_indices[4] = {0, 1, 2, 3};
+        if (indexed_blend)
+            memcpy(bone_indices, p + 12 + f.weights * 4, 4);
         float left = 1;
         for (unsigned i = 0; i <= blend; ++i)
         {
@@ -180,14 +184,15 @@ inline Vertex Convert(const unsigned char *p, const Gpu::VertexLayout &f, const 
                 memcpy(&weight, p + 12 + i * 4, 4);
                 left -= weight;
             }
+            const unsigned mat_idx = indexed_blend ? std::min<unsigned>(bone_indices[i], Gpu::State::WorldMatrices - 1) : i;
             float wv_storage[16];
-            const float *wv = prepared ? prepared->worldview[i] : wv_storage;
-            if (!prepared)
-                Multiply(s.world[i], s.view, wv_storage);
-            world = Add(world, Mul(Transform(position, s.world[i]), weight));
+            const float *wv = (prepared && mat_idx < 4) ? prepared->worldview[mat_idx] : wv_storage;
+            if (!prepared || mat_idx >= 4)
+                Multiply(s.world[mat_idx], s.view, wv_storage);
+            world = Add(world, Mul(Transform(position, s.world[mat_idx]), weight));
             eye = Add(eye, Mul(Transform(position, wv), weight));
             normal = Add(normal,
-                         Mul(prepared ? Transform(n, prepared->normals[i]) : TransformNormal(n, wv), weight));
+                         Mul((prepared && mat_idx < 4) ? Transform(n, prepared->normals[mat_idx]) : TransformNormal(n, wv), weight));
         }
         if (s.render[143])
             normal = Normal(normal);

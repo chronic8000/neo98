@@ -512,20 +512,56 @@ int neo98_map_alias(void *target, void *source, size_t length)
 
 int neo98_mprotect(void *addr, size_t length, int prot)
 {
+    if (!length)
+        return 0;
     DWORD old = 0;
-    if (!VirtualProtect(addr, length, PageProtect(prot), &old))
+    if (VirtualProtect(addr, length, PageProtect(prot), &old))
     {
-        // A reserved placeholder is committed by mapping a fresh section over it.
-        void *mapped = neo98_mmap(addr, length, prot, MapFixed | MapAnon, -1, 0);
-        if (mapped == (void *)(intptr_t)-1)
-        {
-            errno = EACCES;
-            return -1;
-        }
+        if (prot & ProtExec)
+            FlushInstructionCache(GetCurrentProcess(), addr, length);
         return 0;
     }
-    if (prot & ProtExec)
-        FlushInstructionCache(GetCurrentProcess(), addr, length);
+    auto *cur = static_cast<uint8_t *>(addr);
+    auto *const end = cur + length;
+    while (cur < end)
+    {
+        MEMORY_BASIC_INFORMATION info{};
+        if (!VirtualQuery(cur, &info, sizeof info) || !info.RegionSize)
+        {
+            errno = ENOMEM;
+            return -1;
+        }
+        const size_t offset = size_t(cur - static_cast<uint8_t *>(info.BaseAddress));
+        size_t chunk = info.RegionSize - offset;
+        if (chunk > size_t(end - cur))
+            chunk = size_t(end - cur);
+        if (info.State == MEM_RESERVE)
+        {
+            // A reserved placeholder is committed by mapping a fresh section over it.
+            void *mapped = neo98_mmap(cur, chunk, prot, MapFixed | MapAnon, -1, 0);
+            if (mapped == (void *)(intptr_t)-1)
+            {
+                errno = EACCES;
+                return -1;
+            }
+        }
+        else if (info.State == MEM_COMMIT)
+        {
+            if (!VirtualProtect(cur, chunk, PageProtect(prot), &old))
+            {
+                errno = EACCES;
+                return -1;
+            }
+            if (prot & ProtExec)
+                FlushInstructionCache(GetCurrentProcess(), cur, chunk);
+        }
+        else
+        {
+            errno = ENOMEM;
+            return -1;
+        }
+        cur += chunk;
+    }
     return 0;
 }
 

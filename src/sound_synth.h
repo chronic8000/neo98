@@ -20,9 +20,18 @@ namespace Sound
 constexpr unsigned SynthVoices = 32;
 constexpr unsigned MidiChannels = 16;
 
+void SetSoundFont(const char *path);
+const char *SoundFontPath();
+
 class Synth
 {
   public:
+    Synth() = default;
+    ~Synth();
+    Synth(const Synth &other);
+    Synth &operator=(const Synth &other);
+    Synth(Synth &&other) noexcept;
+    Synth &operator=(Synth &&other) noexcept;
     // A channel message in the packing of midiOutShortMsg: status in the low
     // byte, the two data bytes above it. A running status is not allowed here,
     // because midiOutShortMsg never carries one.
@@ -65,6 +74,11 @@ class Synth
     Channel channels[MidiChannels];
     unsigned master = 0x4000;       // 0 to 0x4000, the universal master volume
     unsigned clock = 0;
+    void *sf2 = nullptr;
+    unsigned sf2_generation = 0;
+
+    void EnsureSoundFont();
+    void SyncSoundFontChannel(unsigned channel);
 
     void NoteOn(unsigned channel, unsigned key, unsigned velocity);
     void NoteOff(unsigned channel, unsigned key);

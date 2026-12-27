@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <map>
 #include <memory>
+#include <mutex>
 #include <vector>
 #include <unordered_map>
 #ifdef _WIN32
@@ -63,6 +64,7 @@ struct Image
 };
 class Vulkan final : public Gpu::Backend
 {
+    mutable std::recursive_mutex gpu_mutex;
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
     VkDevice device = VK_NULL_HANDLE;
@@ -624,7 +626,7 @@ class Vulkan final : public Gpu::Backend
         const bool specialize = !glide && !state.pixel_shader.tokens;
         if (specialize)
         {
-            for (unsigned i = 0; i < 8 && state.stage[i][1] > 1; ++i)
+            for (unsigned i = 0; i < 8 && (state.stage[i][1] > 1 || state.stage[i][4] > 1); ++i)
             {
                 ++fixed[0];
                 const auto *s = state.stage[i];
@@ -815,14 +817,21 @@ class Vulkan final : public Gpu::Backend
             given.slices < 0 ||
             (volume && (given.faces || unsigned(std::max({given.width, given.height, given.slices})) >
                                            properties.limits.maxImageDimension3D)))
+        {
+            fprintf(stderr, "Vulkan texture rejected dimensions w=%d h=%d slices=%d faces=%d\n",
+                    given.width, given.height, given.slices, given.faces ? 1 : 0);
             return nullptr;
+        }
         const unsigned layers = given.faces ? 6 : 1, levels = given.level_count + 1;
         unsigned maximum_levels = 1;
         for (unsigned size = unsigned(std::max({given.width, given.height, given.slices})); size > 1;
              size >>= 1)
             ++maximum_levels;
         if (levels > maximum_levels || given.level_count > Gpu::Surface::MaxLevels)
+        {
+            fprintf(stderr, "Vulkan texture rejected levels=%u max=%u\n", levels, maximum_levels);
             return nullptr;
+        }
         const TextureKey key{given.owner, given.handle, given.bits};
         auto found = texture_lookup.find(key);
         CachedTexture *entry = found == texture_lookup.end() ? nullptr : found->second;
@@ -860,7 +869,13 @@ class Vulkan final : public Gpu::Backend
                     source.height != std::max(given.height >> level, 1) ||
                     (volume && source.slices != std::max(given.slices >> level, 1)) ||
                     !Texture::DecodeVolume(source, decoded[layer * levels + level]))
+                {
+                    fprintf(stderr,
+                            "Vulkan texture decode failed layer=%u level=%u/%u w=%d h=%d pitch=%d fourcc=%08x bpp=%u\n",
+                            layer, level, levels, source.width, source.height, source.pitch, source.fourcc,
+                            source.bit_count);
                     return nullptr;
+                }
             }
         if (fresh)
         {
@@ -937,7 +952,7 @@ class Vulkan final : public Gpu::Backend
         if (!glide && !state.pixel_shader.tokens)
         {
             stages = 0;
-            while (stages < 8 && state.stage[stages][1] > 1) ++stages;
+            while (stages < 8 && (state.stage[stages][1] > 1 || state.stage[stages][4] > 1)) ++stages;
         }
         auto *white_texture = TextureImage(blank);
         auto *white_volume = TextureImage(volume_blank);
@@ -957,13 +972,13 @@ class Vulkan final : public Gpu::Backend
             const bool volume = source.slices > 0;
             CachedTexture *texture = volume || !textured[i] ? white_texture : TextureImage(source);
             if (!texture)
-                return VK_NULL_HANDLE;
+                texture = white_texture;
             images[i] = {Sampler(state, i), texture->image.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             if (!images[i].sampler)
                 return VK_NULL_HANDLE;
             CachedTexture *volume_texture = volume ? TextureImage(source) : white_volume;
             if (!volume_texture)
-                return VK_NULL_HANDLE;
+                volume_texture = white_volume;
             volumes[i] = {images[i].sampler, volume_texture->image.view,
                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
             u.stages[i][0] = s[1];
@@ -1349,10 +1364,10 @@ class Vulkan final : public Gpu::Backend
         dli.pBindings = bindings;
         if (!Good(vkCreateDescriptorSetLayout(device, &dli, nullptr, &descriptors), "descriptor layout"))
             return false;
-        VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 16384},
-                                        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 3072}};
+        VkDescriptorPoolSize sizes[] = {{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 65536},
+                                        {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 12288}};
         VkDescriptorPoolCreateInfo dpi{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dpi.maxSets = 1024;
+        dpi.maxSets = 4096;
         dpi.poolSizeCount = 2;
         dpi.pPoolSizes = sizes;
         if (!Good(vkCreateDescriptorPool(device, &dpi, nullptr, &descriptor_pool), "descriptor pool"))
@@ -1419,6 +1434,7 @@ class Vulkan final : public Gpu::Backend
     bool Glide() const override { return !getenv("NEO98_NO_GLIDE"); }
     bool Begin(const Gpu::Surface &surface, const Gpu::Surface *z) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (active || failed || !surface.bits || surface.width <= 0 || surface.height <= 0 ||
             surface.width > 4096 || surface.height > 4096 ||
             (surface.bit_count != 16 && surface.bit_count != 24 && surface.bit_count != 32) ||
@@ -1533,6 +1549,7 @@ class Vulkan final : public Gpu::Backend
     void Clear(unsigned flags, unsigned c, float z, unsigned stencil, const int *rects, unsigned count,
                const Gpu::State &state) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (!active)
             return;
         VkClearAttachment attachments[2] = {};
@@ -1574,6 +1591,7 @@ class Vulkan final : public Gpu::Backend
     }
     void SetTexture(unsigned stage, const Gpu::Surface *s) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         bool read_target = false, read_spare = false;
         auto inspect = [&](const unsigned char *bits) {
             read_target |= bits && bits == target.bits && (dirty || recording);
@@ -1606,6 +1624,7 @@ class Vulkan final : public Gpu::Backend
     }
     void Draw(const Gpu::Draw &draw, const Gpu::State &state) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         RenderProfile::Scope profile(RenderProfile::GpuDraw);
         auto f = Gpu::VertexLayout::Of(draw.fvf);
         const bool programmable_vertex = state.vertex_shader.tokens != nullptr;
@@ -1701,7 +1720,7 @@ class Vulkan final : public Gpu::Backend
         if (!state.pixel_shader.tokens)
         {
             texture_stages = 0;
-            while (texture_stages < 8 && state.stage[texture_stages][1] > 1) ++texture_stages;
+            while (texture_stages < 8 && (state.stage[texture_stages][1] > 1 || state.stage[texture_stages][4] > 1)) ++texture_stages;
         }
         for (unsigned stage = 0; stage < texture_stages; ++stage)
             if (state.stage[stage][24] & 255)
@@ -1925,7 +1944,7 @@ class Vulkan final : public Gpu::Backend
     }
     bool ContinueBatch()
     {
-        if (descriptor_sets.size() < 1024)
+        if (descriptor_sets.size() < 4096)
             return true;
         const auto saved_target = target, saved_depth = depth;
         Gpu::Surface saved_textures[8];
@@ -1943,6 +1962,7 @@ class Vulkan final : public Gpu::Backend
     }
     void End() override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         active = false;
     }
   private:
@@ -2001,6 +2021,7 @@ class Vulkan final : public Gpu::Backend
   public:
     bool AttachX11(void *display, unsigned long long window)
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (!presentation_support || failed) return false;
         auto made = std::make_unique<Presentation::Desktop>();
         if (!made->Open(instance, physical, device, queue, family, display, window)) return false;
@@ -2009,6 +2030,7 @@ class Vulkan final : public Gpu::Backend
     }
     bool AttachScreen(unsigned w, unsigned h, const std::vector<uint64_t> &layouts)
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         // No display engine shows the memory of a software renderer.
         if (!buffer_support || failed || properties.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) return false;
         auto made = std::make_unique<Presentation::Buffers>();
@@ -2016,9 +2038,10 @@ class Vulkan final : public Gpu::Backend
         buffers = std::move(made);
         return true;
     }
-    void Detach() { Wait(); desktop.reset(); buffers.reset(); }
+    void Detach() { std::lock_guard<std::recursive_mutex> lock(gpu_mutex); Wait(); desktop.reset(); buffers.reset(); }
     bool CanScanout(const unsigned char *bits) const override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         auto usable = [&](const Gpu::Surface &s, bool invalid, bool initialized) {
             return s.bits && s.bits == bits && !invalid && initialized &&
                 ((s.bit_count == 16 && s.r_mask == 0x7c00 && s.g_mask == 0x3e0 && s.b_mask == 0x1f) ||
@@ -2056,6 +2079,7 @@ class Vulkan final : public Gpu::Backend
     }
     bool Present(const unsigned char *bits, int w, int h, int canvas_width, int canvas_height)
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (!desktop || !CanScanout(bits)) return false;
         // A recording already owns an idle command buffer. Append the desktop
         // pass to it, so presentation needs no intermediate submit/fence wait.
@@ -2068,6 +2092,7 @@ class Vulkan final : public Gpu::Backend
     }
     bool Draw(const unsigned char *bits, const ScreenArea &area, int canvas_width, int canvas_height, ScreenBuffer &shown)
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (!buffers || !CanScanout(bits) || area.width <= 0 || area.height <= 0) return false;
         const bool append = recording;
         if (!append && !Wait()) return false;
@@ -2081,6 +2106,7 @@ class Vulkan final : public Gpu::Backend
     }
     void Sync(const Gpu::Surface &surface, bool will_write) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         Submit(surface.bits == target.bits);
         if (surface.bits == target.bits)
         {
@@ -2107,12 +2133,14 @@ class Vulkan final : public Gpu::Backend
     }
     void CpuAccess(const unsigned char *bits, bool write) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (!bits || (bits != target.bits && bits != spare.surface.bits && bits != depth.bits)) return;
         Gpu::Surface surface; surface.bits = const_cast<unsigned char *>(bits);
         Sync(surface, write);
     }
     void SyncDepth(const Gpu::Surface &s) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         Submit();
         if (s.bits == depth.bits)
         {
@@ -2122,6 +2150,7 @@ class Vulkan final : public Gpu::Backend
     }
     void Forget(unsigned owner, unsigned handle) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (active)
             End();
         Wait();
@@ -2150,6 +2179,7 @@ class Vulkan final : public Gpu::Backend
     }
     void Release(const unsigned char *bits, unsigned long bytes) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (active)
             End();
         Wait();
@@ -2177,6 +2207,7 @@ class Vulkan final : public Gpu::Backend
     }
     void FillDepth(const Gpu::Surface &s, const int *rect, float value) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         SyncDepth(s);
         if (!s.bits || !s.bit_count || s.bit_count > 32)
             return;
@@ -2203,6 +2234,7 @@ class Vulkan final : public Gpu::Backend
     void DrawGlide(unsigned primitive, const Gpu::GlideVertex *vertices, unsigned count,
                    const Gpu::GlideState &g) override
     {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         if (!active || failed || !Glide() || !vertices || !count || count > 1000000)
             return;
         if (!ContinueBatch())

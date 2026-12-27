@@ -17,10 +17,27 @@
 // table entry, so a note costs an addition and a shift.
 #include "sound_synth.h"
 #include "sound.h"
+#include <mutex>
+#include <string>
+#if __has_include("../third_party/dosbox-pure/src/gui/tsf.h")
+#define NEO98_HAVE_TSF 1
+#define TSF_IMPLEMENTATION
+#ifdef __clang__
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Wimplicit-fallthrough"
+#endif
+#include "../third_party/dosbox-pure/src/gui/tsf.h"
+#ifdef __clang__
+#pragma clang diagnostic pop
+#endif
+#endif
 namespace Sound
 {
 namespace
 {
+std::mutex sf2_mutex;
+std::string sf2_path;
+unsigned sf2_global_gen = 1;
 // The phase step of every MIDI key at the output rate of the mixer:
 // round(440 * 2^((key - 69) / 12) * 2^32 / 44100). Key 69 is 440 Hz, and the
 // table is the only place where a frequency is written down.
@@ -77,12 +94,141 @@ inline int Clamp(int value)
 }
 } // namespace
 
+void SetSoundFont(const char *path)
+{
+    std::lock_guard<std::mutex> guard(sf2_mutex);
+    sf2_path = path ? path : "";
+    ++sf2_global_gen;
+}
+
+const char *SoundFontPath()
+{
+    std::lock_guard<std::mutex> guard(sf2_mutex);
+    static std::string copy;
+    copy = sf2_path;
+    return copy.c_str();
+}
+
+Synth::~Synth()
+{
+#ifdef NEO98_HAVE_TSF
+    if (sf2) tsf_close(static_cast<tsf *>(sf2));
+#endif
+    sf2 = nullptr;
+}
+
+Synth::Synth(const Synth &other)
+    : master(other.master), clock(other.clock)
+{
+    for (unsigned i = 0; i < SynthVoices; ++i) voices[i] = other.voices[i];
+    for (unsigned i = 0; i < MidiChannels; ++i) channels[i] = other.channels[i];
+}
+
+Synth &Synth::operator=(const Synth &other)
+{
+    if (this == &other) return *this;
+#ifdef NEO98_HAVE_TSF
+    if (sf2) tsf_close(static_cast<tsf *>(sf2));
+#endif
+    sf2 = nullptr;
+    sf2_generation = 0;
+    master = other.master;
+    clock = other.clock;
+    for (unsigned i = 0; i < SynthVoices; ++i) voices[i] = other.voices[i];
+    for (unsigned i = 0; i < MidiChannels; ++i) channels[i] = other.channels[i];
+    return *this;
+}
+
+Synth::Synth(Synth &&other) noexcept
+    : master(other.master), clock(other.clock), sf2(other.sf2), sf2_generation(other.sf2_generation)
+{
+    for (unsigned i = 0; i < SynthVoices; ++i) voices[i] = other.voices[i];
+    for (unsigned i = 0; i < MidiChannels; ++i) channels[i] = other.channels[i];
+    other.sf2 = nullptr;
+    other.sf2_generation = 0;
+}
+
+Synth &Synth::operator=(Synth &&other) noexcept
+{
+    if (this == &other) return *this;
+#ifdef NEO98_HAVE_TSF
+    if (sf2) tsf_close(static_cast<tsf *>(sf2));
+#endif
+    master = other.master;
+    clock = other.clock;
+    sf2 = other.sf2;
+    sf2_generation = other.sf2_generation;
+    for (unsigned i = 0; i < SynthVoices; ++i) voices[i] = other.voices[i];
+    for (unsigned i = 0; i < MidiChannels; ++i) channels[i] = other.channels[i];
+    other.sf2 = nullptr;
+    other.sf2_generation = 0;
+    return *this;
+}
+
+void Synth::SyncSoundFontChannel(unsigned channel)
+{
+#ifdef NEO98_HAVE_TSF
+    if (!sf2) return;
+    auto *t = static_cast<tsf *>(sf2);
+    const Channel &state = channels[channel];
+    tsf_channel_set_presetnumber(t, int(channel), int(Clip(state.program, 127)), channel == 9 ? 1 : 0);
+    tsf_channel_midi_control(t, int(channel), 7, int(Clip(state.volume, 127)));
+    tsf_channel_midi_control(t, int(channel), 10, int(Clip(state.pan, 127)));
+    tsf_channel_midi_control(t, int(channel), 11, int(Clip(state.expression, 127)));
+    tsf_channel_set_pitchwheel(t, int(channel), int(state.bend));
+#else
+    (void)channel;
+#endif
+}
+
+void Synth::EnsureSoundFont()
+{
+#ifdef NEO98_HAVE_TSF
+    unsigned gen = 0;
+    std::string path;
+    {
+        std::lock_guard<std::mutex> guard(sf2_mutex);
+        gen = sf2_global_gen;
+        if (gen == sf2_generation) return;
+        path = sf2_path;
+    }
+    if (sf2)
+    {
+        tsf_close(static_cast<tsf *>(sf2));
+        sf2 = nullptr;
+    }
+    if (!path.empty())
+    {
+        if (auto *t = tsf_load_filename(path.c_str()))
+        {
+            tsf_set_output(t, TSF_STEREO_INTERLEAVED, int(OutputRate), 0.0f);
+            tsf_set_max_voices(t, 64);
+            tsf_set_volume(t, float(Clip(master, 0x4000)) / 16384.0f);
+            sf2 = t;
+            for (unsigned i = 0; i < MidiChannels; ++i)
+                SyncSoundFontChannel(i);
+        }
+    }
+    sf2_generation = gen;
+#endif
+}
+
 void Synth::Reset()
 {
     for (auto &voice : voices) voice = Voice{};
     for (auto &channel : channels) channel = Channel{};
     master = 0x4000;
     clock = 0;
+#ifdef NEO98_HAVE_TSF
+    if (sf2)
+    {
+        auto *t = static_cast<tsf *>(sf2);
+        tsf_reset(t);
+        tsf_set_volume(t, 1.0f);
+        for (unsigned i = 0; i < MidiChannels; ++i)
+            SyncSoundFontChannel(i);
+    }
+#endif
 }
 void Synth::AllNotesOff()
 {
@@ -92,9 +238,20 @@ void Synth::AllNotesOff()
         voice.envelope = 3;
         voice.held = false;
     }
+#ifdef NEO98_HAVE_TSF
+    if (sf2)
+    {
+        auto *t = static_cast<tsf *>(sf2);
+        for (unsigned i = 0; i < MidiChannels; ++i)
+            tsf_channel_note_off_all(t, int(i));
+    }
+#endif
 }
 bool Synth::Sounding() const
 {
+#ifdef NEO98_HAVE_TSF
+    if (sf2) return tsf_active_voice_count(static_cast<tsf *>(sf2)) > 0;
+#endif
     for (const auto &voice : voices)
         if (voice.used) return true;
     return false;
@@ -266,6 +423,7 @@ void Synth::Controller(unsigned channel, unsigned number, unsigned value)
 
 void Synth::ShortMessage(unsigned message)
 {
+    EnsureSoundFont();
     const unsigned status = message & 0xff;
     if (status < 0x80) return;
     const unsigned data1 = (message >> 8) & 0x7f, data2 = (message >> 16) & 0x7f;
@@ -275,6 +433,34 @@ void Synth::ShortMessage(unsigned message)
         return;
     }
     const unsigned channel = status & 0xf;
+#ifdef NEO98_HAVE_TSF
+    if (sf2)
+    {
+        auto *t = static_cast<tsf *>(sf2);
+        switch (status & 0xf0)
+        {
+        case 0x80: tsf_channel_note_off(t, int(channel), int(data1)); break;
+        case 0x90:
+            if (data2) tsf_channel_note_on(t, int(channel), int(data1), float(data2) / 127.0f);
+            else tsf_channel_note_off(t, int(channel), int(data1));
+            break;
+        case 0xb0:
+            Controller(channel, data1, data2);
+            tsf_channel_midi_control(t, int(channel), int(data1), int(data2));
+            break;
+        case 0xc0:
+            channels[channel].program = data1;
+            tsf_channel_set_presetnumber(t, int(channel), int(data1), channel == 9 ? 1 : 0);
+            break;
+        case 0xe0:
+            channels[channel].bend = data1 | (data2 << 7);
+            tsf_channel_set_pitchwheel(t, int(channel), int(channels[channel].bend));
+            break;
+        default: break;
+        }
+        return;
+    }
+#endif
     switch (status & 0xf0)
     {
     case 0x80: NoteOff(channel, data1); break;
@@ -300,12 +486,25 @@ void Synth::LongMessage(const unsigned char *bytes, unsigned length)
     if (bytes[1] == 0x7e && length >= 6 && bytes[3] == 0x09) { Reset(); return; }
     // F0 7F <device> 04 01 <lsb> <msb> F7, the universal master volume.
     if (bytes[1] == 0x7f && length >= 8 && bytes[3] == 0x04 && bytes[4] == 0x01)
+    {
         master = (bytes[5] & 0x7f) | ((unsigned)(bytes[6] & 0x7f) << 7);
+#ifdef NEO98_HAVE_TSF
+        if (sf2) tsf_set_volume(static_cast<tsf *>(sf2), float(Clip(master, 0x4000)) / 16384.0f);
+#endif
+    }
 }
 
 void Synth::Render(short *out, unsigned frames)
 {
+    EnsureSoundFont();
     for (unsigned i = 0; i < frames * OutputChannels; ++i) out[i] = 0;
+#ifdef NEO98_HAVE_TSF
+    if (sf2)
+    {
+        tsf_render_short(static_cast<tsf *>(sf2), out, int(frames), 0);
+        return;
+    }
+#endif
     for (auto &voice : voices)
     {
         if (!voice.used) continue;

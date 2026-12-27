@@ -651,6 +651,10 @@ def build_fast(source, name, *, compile_flags=(), link_flags=(), extra_inputs=()
     export_contract_assets()
     out = ROOT / 'build/native-app'
     out.mkdir(exist_ok=True)
+    if os.name == 'nt':
+        py_bin = str(Path(sys.executable).parent)
+        if py_bin and py_bin not in os.environ.get('PATH', ''):
+            os.environ['PATH'] = py_bin + os.pathsep + os.environ.get('PATH', '')
     env = neo98.tool_environment()
     arm64_table()
     objects = compile_objects(ROOT,
@@ -724,6 +728,7 @@ def publish_windows_runtime(binary):
               Path(r'C:\msys64\clangarm64\bin\libunwind.dll'),
               Path(r'C:\msys64\clangarm64\bin\libwinpthread-1.dll'),
               Path(r'C:\msys64\clangarm64\bin\libz-1.dll'),
+              Path(r'C:\msys64\clangarm64\bin\libshaderc_shared.dll'),
               ROOT / 'build/dosbox-pure-host/lib/dosbox-pure.dll']
     unicorn = unicorn_library()
     if unicorn:
@@ -746,6 +751,10 @@ def build_windows_host(name='neo98-host', replaced=None, vulkan=None):
     fast = [*FAST_FLAGS, '-DNEO98_RUNTIME_CONTENT']
     out = ROOT / 'build/native-app'
     out.mkdir(exist_ok=True)
+    if os.name == 'nt':
+        py_bin = str(Path(sys.executable).parent)
+        if py_bin and py_bin not in os.environ.get('PATH', ''):
+            os.environ['PATH'] = py_bin + os.pathsep + os.environ.get('PATH', '')
     env = neo98.tool_environment()
     arm64_table()
     replaced = replaced or {}
@@ -884,6 +893,10 @@ def build_host(source='neo98_host.cpp', name='neo98-host', replaced=None, saniti
     from native_build import compile_objects
     out = ROOT / 'build/native-app'
     out.mkdir(exist_ok=True)
+    if os.name == 'nt':
+        py_bin = str(Path(sys.executable).parent)
+        if py_bin and py_bin not in os.environ.get('PATH', ''):
+            os.environ['PATH'] = py_bin + os.pathsep + os.environ.get('PATH', '')
     env = neo98.tool_environment()
     # The host reads the registry from the hives of its drive C: at start
     # (tools/host_registry.h) and is built without the image of

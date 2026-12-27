@@ -23,10 +23,21 @@ enum
     NEO98_WIN_DRIVE_D,
     NEO98_WIN_CD_IMAGE,
     NEO98_WIN_CD_FOLDER,
-    NEO98_WIN_CD_EJECT
+    NEO98_WIN_CD_EJECT,
+    NEO98_WIN_COPY_FILE,
+    NEO98_WIN_COPY_FOLDER,
+    NEO98_WIN_OPEN_DRIVE_C,
+    NEO98_WIN_OPEN_CRASH_REPORTS,
+    NEO98_WIN_MIDI_SOUNDFONT,
+    NEO98_WIN_MIDI_BUILTIN,
+    NEO98_WIN_MOUSE_RELEASE,
+    NEO98_WIN_AUDIO_OUT_BASE = 1000,
+    NEO98_WIN_AUDIO_IN_BASE = 1100
 };
 
 void neo98_win_install_menu(void *sdl_window);
+void neo98_win_set_menu_checks(void *sdl_window, int paused, int seamless, int fullscreen);
+void neo98_win_set_audio_devices(const char *output_name, const char *input_name);
 int neo98_win_take_command(void);
 void neo98_win_setup_assistant(void);
 // Asks for the ISO and the product key. The key stays in `key` only.
@@ -35,7 +46,11 @@ int neo98_win_setup_dialog(char *iso, unsigned iso_capacity, char *key, unsigned
 int neo98_win_run_setup(const char *iso, const char *key);
 // Folder or CD image chosen in the host menu. The path is UTF-8.
 int neo98_win_pick_folder(void *sdl_window, char *path, unsigned capacity);
+int neo98_win_pick_file(void *sdl_window, char *path, unsigned capacity);
+int neo98_win_pick_files(void *sdl_window, char *paths, unsigned capacity);
 int neo98_win_pick_cd(void *sdl_window, char *path, unsigned capacity);
+int neo98_win_pick_soundfont(void *sdl_window, char *path, unsigned capacity);
+void neo98_win_open_folder(const char *path);
 int neo98_win_clipboard_get(uint16_t **units, unsigned *count);
 void neo98_win_clipboard_set(const uint16_t *units, unsigned count);
 void neo98_win_set_drive_c(const char *drive_c);

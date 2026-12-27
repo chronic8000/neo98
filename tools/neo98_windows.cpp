@@ -6,6 +6,7 @@
 #include "../src/usb_keys.h"
 #include "../src/host_clipboard.h"
 #include "../src/sound.h"
+#include "../src/sound_synth.h"
 #include "../src/files.h"
 #include "../src/registry.h"
 #include "../src/cd_audio.h"
@@ -14,6 +15,7 @@
 #include "host_keymap_machine.h"
 #include "linux_session.h"
 #include "guest_screen_scale.h"
+#include "host_mouse_buttons.h"
 #include "windows_host_ui.h"
 #include "windows_states.h"
 #ifdef PostMessage
@@ -118,6 +120,9 @@ struct SeamlessWindow
     SDL_Renderer *renderer = nullptr;
     SDL_Texture *texture = nullptr;
     int width = 0, height = 0;
+    int win_x = 0, win_y = 0, win_w = 0, win_h = 0;
+    unsigned last_serial = ~0u;
+    std::string title;
 };
 
 void DestroySeamless(SeamlessWindow &slot)
@@ -138,6 +143,7 @@ void SyncSeamless(std::map<unsigned, SeamlessWindow> &windows, bool enabled)
         return;
     }
     std::map<unsigned, bool> live;
+    const unsigned serial = User::FrameSerial();
     for (unsigned hwnd = User::GetTopWindow(User::GetDesktopWindow()); hwnd; hwnd = User::GetWindow(hwnd, 2))
     {
         if (!User::IsVisible(hwnd))
@@ -156,30 +162,52 @@ void SyncSeamless(std::map<unsigned, SeamlessWindow> &windows, bool enabled)
         {
             slot.window = SDL_CreateWindow(title, rect.left, rect.top, width, height, SDL_WINDOW_SHOWN);
             slot.renderer = slot.window ? SDL_CreateRenderer(slot.window, -1, SDL_RENDERER_ACCELERATED) : nullptr;
+            slot.win_x = rect.left;
+            slot.win_y = rect.top;
+            slot.win_w = width;
+            slot.win_h = height;
+            slot.title = title;
         }
         else
         {
-            SDL_SetWindowPosition(slot.window, rect.left, rect.top);
-            SDL_SetWindowSize(slot.window, width, height);
-            SDL_SetWindowTitle(slot.window, title);
+            if (slot.win_x != rect.left || slot.win_y != rect.top)
+            {
+                SDL_SetWindowPosition(slot.window, rect.left, rect.top);
+                slot.win_x = rect.left;
+                slot.win_y = rect.top;
+            }
+            if (slot.win_w != width || slot.win_h != height)
+            {
+                SDL_SetWindowSize(slot.window, width, height);
+                slot.win_w = width;
+                slot.win_h = height;
+            }
+            if (slot.title != title)
+            {
+                SDL_SetWindowTitle(slot.window, title);
+                slot.title = title;
+            }
         }
         int pw = 0, ph = 0, stride = 0;
         const unsigned char *pixels = User::HostWindowPixels(hwnd, pw, ph, stride);
         if (!pixels || !slot.renderer || pw <= 0 || ph <= 0)
             continue;
+        bool need_upload = slot.last_serial != serial;
         if (!slot.texture || slot.width != pw || slot.height != ph)
         {
             if (slot.texture) SDL_DestroyTexture(slot.texture);
             slot.texture = SDL_CreateTexture(slot.renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, pw, ph);
             slot.width = pw;
             slot.height = ph;
+            need_upload = true;
         }
-        if (slot.texture)
+        if (slot.texture && need_upload)
         {
             SDL_UpdateTexture(slot.texture, nullptr, pixels, stride ? stride : pw * 4);
             SDL_RenderClear(slot.renderer);
             SDL_RenderCopy(slot.renderer, slot.texture, nullptr, nullptr);
             SDL_RenderPresent(slot.renderer);
+            slot.last_serial = serial;
         }
     }
     for (auto it = windows.begin(); it != windows.end();)
@@ -225,6 +253,149 @@ void MapPointer(SDL_Window *window, int &x, int &y)
         y = int((long long)y * canvas_h / window_h);
     }
     GuestScreenScale::CanvasToGuest(x, y, guest_w, guest_h, canvas_w, canvas_h);
+}
+
+// The guest holds the mouse: DirectInput took it exclusively, a pointer clip
+// is smaller than the screen, or a program puts the pointer back after every
+// movement. Same rule as the Mac and Linux hosts.
+struct MouseHold
+{
+    std::chrono::steady_clock::time_point warps[4]{};
+    unsigned next = 0;
+    bool released = false;
+    unsigned released_for = 0;
+    bool released_clip = false;
+    int shown = -1;
+};
+MouseHold mouse_hold;
+int last_mouse_x = -1, last_mouse_y = -1;
+unsigned last_mouse_buttons = 0;
+SDL_Window *mouse_window = nullptr;
+bool warp_echo = false;
+int warp_x = 0, warp_y = 0;
+
+bool MouseRecentres()
+{
+    if (mouse_hold.next < 4)
+        return false;
+    const auto oldest = mouse_hold.warps[mouse_hold.next & 3];
+    const auto newest = mouse_hold.warps[(mouse_hold.next + 3) & 3];
+    return newest - oldest < std::chrono::seconds(1) &&
+           std::chrono::steady_clock::now() - newest < std::chrono::seconds(3);
+}
+
+bool MouseHeld()
+{
+    if (X86::Application::DinputMouseExclusive())
+        return true;
+    if (User::PointerClipActive())
+    {
+        Gdi::RECT clip{};
+        int sw = 0, sh = 0, depth = 0;
+        User::ScreenMode(sw, sh, depth);
+        if (User::PointerClip(&clip) && (clip.right - clip.left < sw || clip.bottom - clip.top < sh))
+            return true;
+    }
+    return MouseRecentres();
+}
+
+void MouseRelease(const char *why)
+{
+    if (mouse_hold.released || !MouseHeld())
+        return;
+    mouse_hold.released = true;
+    mouse_hold.released_for = User::GetForegroundWindow();
+    mouse_hold.released_clip = User::PointerClipActive();
+    printf("NEO98 HOST mouse released (%s)\n", why);
+    fflush(stdout);
+}
+
+void MouseCapture(const char *why)
+{
+    if (!mouse_hold.released)
+        return;
+    mouse_hold.released = false;
+    printf("NEO98 HOST mouse captured (%s)\n", why);
+    fflush(stdout);
+}
+
+void WindowFromGuest(SDL_Window *window, int x, int y, int &wx, int &wy)
+{
+    int guest_w = 0, guest_h = 0, depth = 0, canvas_w = 0, canvas_h = 0, window_w = 0, window_h = 0;
+    User::ScreenMode(guest_w, guest_h, depth);
+    User::PixelsSize(canvas_w, canvas_h);
+    SDL_GetWindowSize(window, &window_w, &window_h);
+    GuestScreenScale::GuestToCanvas(x, y, guest_w, guest_h, canvas_w, canvas_h);
+    wx = canvas_w > 0 ? int((long long)x * window_w / canvas_w) : x;
+    wy = canvas_h > 0 ? int((long long)y * window_h / canvas_h) : y;
+}
+
+void FollowGuestCursor(void *, int x, int y)
+{
+    if (!mouse_window)
+        return;
+    mouse_hold.warps[mouse_hold.next++ & 3] = std::chrono::steady_clock::now();
+    if (mouse_hold.released)
+        return;
+    int wx = 0, wy = 0;
+    WindowFromGuest(mouse_window, x, y, wx, wy);
+    // Relative mode already hides the host pointer. A warp there is only a
+    // jump the next motion would report as the hand.
+    if (SDL_GetRelativeMouseMode())
+        return;
+    warp_echo = true;
+    warp_x = wx;
+    warp_y = wy;
+    SDL_WarpMouseInWindow(mouse_window, wx, wy);
+}
+
+void ServeMouseHold(SDL_Window *window, bool paused, bool seamless)
+{
+    if (mouse_hold.released && mouse_hold.released_for && !User::IsWindow(mouse_hold.released_for) && !MouseHeld())
+        MouseCapture("the window that held it is gone");
+    if (mouse_hold.released && mouse_hold.released_clip && !MouseHeld())
+        MouseCapture("the pointer clip is gone");
+    const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+    const bool hold = !seamless && !paused && !mouse_hold.released && focused && MouseHeld();
+    // A held game keeps looking after the host pointer would have reached the
+    // window edge. Clip, DirectInput and a recentring pointer all hold it.
+    if (SDL_GetRelativeMouseMode() != hold)
+        SDL_SetRelativeMouseMode(hold ? SDL_TRUE : SDL_FALSE);
+    SDL_SetWindowGrab(window, hold ? SDL_TRUE : SDL_FALSE);
+    const bool over_guest = !seamless && (SDL_GetMouseFocus() == window || hold);
+    SDL_ShowCursor(over_guest ? SDL_DISABLE : SDL_ENABLE);
+    const int now = mouse_hold.released ? 2 : MouseHeld() ? 1 : 0;
+    if (now != mouse_hold.shown)
+    {
+        mouse_hold.shown = now;
+        printf("NEO98 HOST mouse hold=%d released=%d\n", now ? 1 : 0, now == 2 ? 1 : 0);
+        fflush(stdout);
+    }
+}
+
+void DeliverMotion(X86::Application &app, SDL_Window *window, int window_x, int window_y, int rel_x, int rel_y,
+                   unsigned buttons)
+{
+    const Gdi::POINT motion{rel_x, rel_y};
+    int mx = window_x, my = window_y;
+    MapPointer(window, mx, my);
+    if (SDL_GetRelativeMouseMode() || MouseRecentres() || X86::Application::DinputMouseExclusive())
+    {
+        // The guest owns the motion: the pointer moves by the hand's distance,
+        // accelerated as Windows 98 does. DirectInput keeps the mickeys.
+        Gdi::POINT at{};
+        User::CursorPosition(&at);
+        int dx = motion.x, dy = motion.y;
+        User::AccelerateMouse(dx, dy);
+        mx = at.x + dx;
+        my = at.y + dy;
+        User::ConfinePointer(mx, my);
+    }
+    const unsigned guest_buttons = HostMouseButtons::Motion(User::PhysicalMouseButtons(), last_mouse_buttons, buttons);
+    last_mouse_buttons = buttons;
+    last_mouse_x = mx;
+    last_mouse_y = my;
+    app.MouseButtons(mx, my, guest_buttons, &motion);
 }
 
 bool MapSeamless(const std::map<unsigned, SeamlessWindow> &windows, Uint32 window_id, int &x, int &y)
@@ -294,11 +465,23 @@ bool PlaceDropped(const std::string &root, const char *host, std::string &guest)
     if (!std::filesystem::is_directory(desktop))
         return false;
     const auto target = desktop / absolute.filename();
-    std::filesystem::copy_file(absolute, target, std::filesystem::copy_options::overwrite_existing, error);
+    if (std::filesystem::is_directory(absolute, error))
+        std::filesystem::copy(absolute, target,
+                              std::filesystem::copy_options::recursive | std::filesystem::copy_options::overwrite_existing,
+                              error);
+    else
+        std::filesystem::copy_file(absolute, target, std::filesystem::copy_options::overwrite_existing, error);
     if (error)
         return false;
     guest = "C:\\WINDOWS\\DESKTOP\\" + absolute.filename().string();
     return true;
+}
+
+bool ShouldAutoOpenDrop(const std::string &path)
+{
+    const auto ext = std::filesystem::path(path).extension().string();
+    return !_stricmp(ext.c_str(), ".exe") || !_stricmp(ext.c_str(), ".com") || !_stricmp(ext.c_str(), ".bat") ||
+           !_stricmp(ext.c_str(), ".pif") || !_stricmp(ext.c_str(), ".lnk") || !_stricmp(ext.c_str(), ".msi");
 }
 
 int Relaunch(LinuxHost::Session &session, bool exitwindows, bool dos_mode)
@@ -557,6 +740,11 @@ int main(int argc, char **argv)
         printf("NEO98 HOST MS-DOS mode: %s\n", options.exe.c_str());
         fflush(stdout);
     }
+    // A game that recentres the pointer must keep ordinary warps. SDL would
+    // otherwise turn those warps into relative mode and leave the pointer caught.
+    SDL_SetHint("SDL_MOUSE_EMULATE_WARP_WITH_RELATIVE", "0");
+    SDL_SetHint(SDL_HINT_MOUSE_TOUCH_EVENTS, "0");
+    SDL_SetHint(SDL_HINT_TOUCH_MOUSE_EVENTS, "0");
     if (SDL_Init(SDL_INIT_VIDEO | SDL_INIT_EVENTS))
     {
         fprintf(stderr, "%s\n", SDL_GetError());
@@ -615,26 +803,37 @@ int main(int argc, char **argv)
     if (!options.open_host.empty())
         X86::Application::RequestOpen(options.open_host.c_str());
 
+    SDL_Rect usable{};
+    if (SDL_GetDisplayUsableBounds(0, &usable) == 0 && usable.w >= 640 && usable.h >= 480)
+        User::SetScreenPanel(usable.w, usable.h);
     int width = 0, height = 0;
     User::PixelsSize(width, height);
     const int scale = int(options.scale ? options.scale : 1);
+    int win_w = width * scale, win_h = height * scale;
+    GuestScreenScale::WindowForCanvas(width, height, scale, usable.w, usable.h, win_w, win_h);
     Uint32 window_flags = SDL_WINDOW_RESIZABLE;
     if (options.fullscreen)
         window_flags |= SDL_WINDOW_FULLSCREEN_DESKTOP;
     SDL_Window *window = SDL_CreateWindow("Neo98 Windows ARM64", SDL_WINDOWPOS_CENTERED, SDL_WINDOWPOS_CENTERED,
-                                          width * scale, height * scale, window_flags);
+                                          win_w, win_h, window_flags);
     if (!window)
     {
         fprintf(stderr, "%s\n", SDL_GetError());
         return 1;
     }
-    SDL_Renderer *renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
-    if (!renderer)
-        renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
-    SDL_Texture *texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS *ep) -> LONG {
+        fprintf(stderr, "NEO98 HOST CRASH code=%08lx addr=%p\n",
+                ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0ul,
+                ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr);
+        fflush(stderr);
+        return EXCEPTION_EXECUTE_HANDLER;
+    });
     neo98_win_install_menu(window);
+    neo98_win_set_menu_checks(window, 0, options.seamless ? 1 : 0, options.fullscreen ? 1 : 0);
+    mouse_window = window;
+    X86::Application::SetHostCursorProvider(nullptr, FollowGuestCursor);
     if (!options.fullscreen)
-        FitClient(window, width * scale, height * scale);
+        FitClient(window, win_w, win_h);
     if (!options.seamless)
         SDL_ShowWindow(window);
 #ifdef NEO98_WITH_VULKAN
@@ -654,7 +853,26 @@ int main(int argc, char **argv)
             if (read) { HostVulkan::ReadScanout(bits); return true; }
             return *static_cast<bool *>(context) && HostVulkan::CanPresent(bits);
         });
+#else
+    bool vulkan_desktop = false;
 #endif
+    const bool had_vulkan_desktop = vulkan_desktop;
+    unsigned vulkan_present_failures = 0;
+    SDL_Renderer *renderer = nullptr;
+    SDL_Texture *texture = nullptr;
+    auto ensure_fallback = [&]() {
+        if (!renderer)
+        {
+            if (!had_vulkan_desktop)
+                renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_ACCELERATED);
+            if (!renderer)
+                renderer = SDL_CreateRenderer(window, -1, SDL_RENDERER_SOFTWARE);
+        }
+        if (renderer && !texture)
+            texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
+    };
+    if (!vulkan_desktop)
+        ensure_fallback();
 
     ClipState clip;
     static X86::HostClipboard::Provider provider;
@@ -683,14 +901,18 @@ int main(int argc, char **argv)
             std::chrono::steady_clock::now() - started >= std::chrono::seconds(options.seconds))
             running = false;
         SDL_Event event;
-        while (SDL_PollEvent(&event))
+        bool have_event = false;
+        if (!User::Dirty() && (paused || !session.app->SystemRunnable()))
+            have_event = SDL_WaitEventTimeout(&event, 4) != 0;
+        while (have_event || SDL_PollEvent(&event))
         {
+            have_event = false;
             if (event.type == SDL_QUIT)
                 running = false;
             else if (event.type == SDL_DROPFILE)
             {
                 std::string guest;
-                if (PlaceDropped(drive_c, event.drop.file, guest))
+                if (PlaceDropped(drive_c, event.drop.file, guest) && ShouldAutoOpenDrop(guest))
                     X86::Application::RequestOpen(guest.c_str());
                 fprintf(stderr, "NEO98 HOST drop %s\n", event.drop.file);
                 SDL_free(event.drop.file);
@@ -707,7 +929,21 @@ int main(int argc, char **argv)
                 {
                     paused = !paused;
                     X86::Application::PauseMachine(paused);
+                    if (paused)
+                        MouseRelease("pause");
+                    else
+                        MouseCapture("the pause is over");
                     continue;
+                }
+                // Ctrl+Alt lets a held mouse go, as Control-Option does on the Mac.
+                // The keys still reach the guest as the modifiers they are.
+                if (event.type == SDL_KEYDOWN && !event.key.repeat)
+                {
+                    const auto sym = event.key.keysym.sym;
+                    const unsigned mod = unsigned(event.key.keysym.mod | SDL_GetModState());
+                    if ((sym == SDLK_LCTRL || sym == SDLK_RCTRL || sym == SDLK_LALT || sym == SDLK_RALT) &&
+                        (mod & KMOD_CTRL) && (mod & KMOD_ALT) && !(mod & (KMOD_SHIFT | KMOD_GUI)))
+                        MouseRelease("ctrl+alt");
                 }
                 session.app->KeyboardModifiers(UsbModifiers(SDL_GetModState(), language));
                 auto key = UsbKeys::Map(event.key.keysym.scancode, language, SDL_GetModState() & KMOD_NUM);
@@ -717,20 +953,45 @@ int main(int argc, char **argv)
                     last_input_time = std::chrono::steady_clock::now();
                 }
             }
+            else if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
+            {
+                OfferHostClipboard(clip);
+            }
             else if (event.type == SDL_MOUSEMOTION)
             {
-                int x = event.motion.x, y = event.motion.y;
+                if (paused || mouse_hold.released)
+                    continue;
+                if (warp_echo && !SDL_GetRelativeMouseMode() &&
+                    event.motion.x >= warp_x - 1 && event.motion.x <= warp_x + 1 &&
+                    event.motion.y >= warp_y - 1 && event.motion.y <= warp_y + 1)
+                {
+                    warp_echo = false;
+                    continue;
+                }
+                warp_echo = false;
                 if (seamless)
                 {
+                    int x = event.motion.x, y = event.motion.y;
                     if (!MapSeamless(seamless_windows, event.motion.windowID, x, y))
                         continue;
+                    const Gdi::POINT motion{event.motion.xrel, event.motion.yrel};
+                    session.app->MouseButtons(x, y, buttons, &motion);
                 }
                 else
-                    MapPointer(window, x, y);
-                session.app->MouseButtons(x, y, buttons);
+                    DeliverMotion(*session.app, window, event.motion.x, event.motion.y, event.motion.xrel,
+                                  event.motion.yrel, buttons);
+                last_input_time = std::chrono::steady_clock::now();
             }
             else if (event.type == SDL_MOUSEBUTTONDOWN || event.type == SDL_MOUSEBUTTONUP)
             {
+                if (paused)
+                    continue;
+                if (mouse_hold.released)
+                {
+                    if (event.type != SDL_MOUSEBUTTONDOWN)
+                        continue;
+                    MouseCapture("press");
+                }
                 const unsigned bit = event.button.button == SDL_BUTTON_LEFT ? 1 : event.button.button == SDL_BUTTON_RIGHT ? 2 : 4;
                 if (event.type == SDL_MOUSEBUTTONDOWN) buttons |= bit;
                 else buttons &= ~bit;
@@ -740,13 +1001,23 @@ int main(int argc, char **argv)
                     if (!MapSeamless(seamless_windows, event.button.windowID, x, y))
                         continue;
                 }
+                else if (MouseHeld() && !mouse_hold.released)
+                {
+                    Gdi::POINT at{};
+                    User::CursorPosition(&at);
+                    x = at.x;
+                    y = at.y;
+                }
                 else
                     MapPointer(window, x, y);
+                last_mouse_buttons = buttons;
                 session.app->MouseButtons(x, y, buttons);
                 last_input_time = std::chrono::steady_clock::now();
             }
             else if (event.type == SDL_MOUSEWHEEL)
             {
+                if (paused || mouse_hold.released)
+                    continue;
                 int x = 0, y = 0;
                 SDL_GetMouseState(&x, &y);
                 if (seamless)
@@ -754,13 +1025,25 @@ int main(int argc, char **argv)
                     if (!MapSeamless(seamless_windows, event.wheel.windowID, x, y))
                         continue;
                 }
+                else if (MouseHeld() && !mouse_hold.released)
+                {
+                    Gdi::POINT at{};
+                    User::CursorPosition(&at);
+                    x = at.x;
+                    y = at.y;
+                }
                 else
                     MapPointer(window, x, y);
                 session.app->MouseButtons(x, y, buttons);
                 session.app->MouseWheel(event.wheel.y);
             }
             else if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
+            {
                 session.app->KeyboardModifiers(0);
+                SDL_SetRelativeMouseMode(SDL_FALSE);
+                SDL_SetWindowGrab(window, SDL_FALSE);
+                SDL_ShowCursor(SDL_ENABLE);
+            }
         }
 
         while (int command = neo98_win_take_command())
@@ -771,6 +1054,13 @@ int main(int argc, char **argv)
             case NEO98_WIN_PAUSE:
                 paused = !paused;
                 X86::Application::PauseMachine(paused);
+                if (paused)
+                    MouseRelease("pause");
+                else
+                    MouseCapture("the pause is over");
+                break;
+            case NEO98_WIN_MOUSE_RELEASE:
+                MouseRelease("menu");
                 break;
             case NEO98_WIN_SEAMLESS:
                 seamless = !seamless;
@@ -829,6 +1119,62 @@ int main(int argc, char **argv)
             case NEO98_WIN_CD_EJECT:
                 EjectCd(session, media);
                 break;
+            case NEO98_WIN_COPY_FILE:
+            {
+                std::vector<char> paths(32768, '\0');
+                if (neo98_win_pick_files(window, paths.data(), unsigned(paths.size())))
+                {
+                    std::string guest;
+                    for (const char *p = paths.data(); *p; p += strlen(p) + 1)
+                        PlaceDropped(drive_c, p, guest);
+                }
+                break;
+            }
+            case NEO98_WIN_COPY_FOLDER:
+            {
+                char path[1024] = {};
+                std::string guest;
+                if (neo98_win_pick_folder(window, path, sizeof path))
+                    PlaceDropped(drive_c, path, guest);
+                break;
+            }
+            case NEO98_WIN_OPEN_DRIVE_C:
+                neo98_win_open_folder(drive_c.c_str());
+                break;
+            case NEO98_WIN_OPEN_CRASH_REPORTS:
+            {
+                const auto reports = std::filesystem::path(drive_c).parent_path() / "crash-reports";
+                neo98_win_open_folder(reports.string().c_str());
+                break;
+            }
+            case NEO98_WIN_MIDI_SOUNDFONT:
+            {
+                char path[1024] = {};
+                if (neo98_win_pick_soundfont(window, path, sizeof path))
+                    Sound::SetSoundFont(path);
+                break;
+            }
+            case NEO98_WIN_MIDI_BUILTIN:
+                Sound::SetSoundFont(nullptr);
+                break;
+            default:
+                if (command >= NEO98_WIN_AUDIO_OUT_BASE && command < NEO98_WIN_AUDIO_OUT_BASE + 65)
+                {
+                    const int idx = command - NEO98_WIN_AUDIO_OUT_BASE - 1;
+                    const char *name = idx >= 0 ? SDL_GetAudioDeviceName(idx, 0) : nullptr;
+                    audio.SelectOutput(name);
+                    neo98_win_set_audio_devices(HostAudio::SelectedOutputDevice().c_str(),
+                                                HostAudio::SelectedInputDevice().c_str());
+                }
+                else if (command >= NEO98_WIN_AUDIO_IN_BASE && command < NEO98_WIN_AUDIO_IN_BASE + 65)
+                {
+                    const int idx = command - NEO98_WIN_AUDIO_IN_BASE - 1;
+                    const char *name = idx >= 0 ? SDL_GetAudioDeviceName(idx, 1) : nullptr;
+                    audio.SelectInput(name);
+                    neo98_win_set_audio_devices(HostAudio::SelectedOutputDevice().c_str(),
+                                                HostAudio::SelectedInputDevice().c_str());
+                }
+                break;
             }
         }
 
@@ -842,10 +1188,13 @@ int main(int argc, char **argv)
             }
         }
 
+        ServeMouseHold(window, paused, seamless);
         if (!paused)
         {
             session.app->Pump(8);
+            SDL_PumpEvents();
             X86::Application::PumpChildren(8);
+            SDL_PumpEvents();
         }
         states.Poll();
         static auto next_handoff = std::chrono::steady_clock::now();
@@ -895,12 +1244,19 @@ int main(int argc, char **argv)
         {
             width = next_w;
             height = next_h;
-            SDL_DestroyTexture(texture);
-            texture = SDL_CreateTexture(renderer, SDL_PIXELFORMAT_ARGB8888, SDL_TEXTUREACCESS_STREAMING, width, height);
-            if (!seamless && !fullscreen)
+            if (texture)
             {
-                SDL_SetWindowSize(window, width * scale, height * scale);
-                FitClient(window, width * scale, height * scale);
+                SDL_DestroyTexture(texture);
+                texture = nullptr;
+            }
+            if (!vulkan_desktop)
+                ensure_fallback();
+            if (!seamless && !fullscreen && !(SDL_GetWindowFlags(window) & SDL_WINDOW_MAXIMIZED))
+            {
+                int win_w = width * scale, win_h = height * scale;
+                GuestScreenScale::WindowForCanvas(width, height, scale, usable.w, usable.h, win_w, win_h);
+                SDL_SetWindowSize(window, win_w, win_h);
+                FitClient(window, win_w, win_h);
             }
         }
         if (!seamless)
@@ -909,28 +1265,57 @@ int main(int argc, char **argv)
 #ifdef NEO98_WITH_VULKAN
             if (vulkan_desktop && !paused && User::ScanoutBits())
             {
-                if (HostVulkan::Present(User::ScanoutBits(), width * scale, height * scale, width, height))
+                int out_w = width * scale, out_h = height * scale;
+                SDL_GetWindowSize(window, &out_w, &out_h);
+                if (HostVulkan::Present(User::ScanoutBits(), out_w, out_h, width, height))
+                {
                     gpu_shown = true;
+                    vulkan_present_failures = 0;
+                }
                 else if (HostVulkan::CanPresent(User::ScanoutBits()))
                 {
-                    fprintf(stderr, "NEO98 Vulkan presentation falls back to CPU image\n");
-                    scanout_enabled = vulkan_desktop = false;
-                    User::SetHostScanoutProvider(nullptr, nullptr);
-                    HostVulkan::Detach();
+                    if (++vulkan_present_failures >= 10)
+                    {
+                        fprintf(stderr, "NEO98 Vulkan presentation falls back to CPU image\n");
+                        HostVulkan::ReadScanout(User::ScanoutBits());
+                        scanout_enabled = vulkan_desktop = false;
+                        User::SetHostScanoutProvider(nullptr, nullptr);
+                        HostVulkan::Detach();
+                    }
+                    else
+                    {
+                        HostVulkan::ReadScanout(User::ScanoutBits());
+                    }
                 }
             }
 #endif
             const unsigned char *pixels = reinterpret_cast<const unsigned char *>(session.app->ConsolePixels());
-            if (!pixels) pixels = User::Pixels();
-            if (!gpu_shown && pixels && texture)
+            if (!pixels && !gpu_shown) pixels = User::Pixels();
+            if (!gpu_shown && pixels)
             {
-                SDL_UpdateTexture(texture, nullptr, pixels, width * 4);
-                SDL_RenderClear(renderer);
-                SDL_RenderCopy(renderer, texture, nullptr, nullptr);
-                SDL_RenderPresent(renderer);
+                ensure_fallback();
+                if (texture)
+                {
+                    SDL_UpdateTexture(texture, nullptr, pixels, width * 4);
+                    SDL_RenderClear(renderer);
+                    if (fullscreen)
+                    {
+                        int out_w = width, out_h = height;
+                        SDL_GetRendererOutputSize(renderer, &out_w, &out_h);
+                        SDL_Rect dst{};
+                        GuestScreenScale::PictureInWindow(out_w, out_h, width, height, dst.x, dst.y, dst.w, dst.h);
+                        SDL_RenderCopy(renderer, texture, nullptr, &dst);
+                    }
+                    else
+                    {
+                        SDL_RenderCopy(renderer, texture, nullptr, nullptr);
+                    }
+                    SDL_RenderPresent(renderer);
+                }
             }
         }
         SyncSeamless(seamless_windows, seamless);
+        neo98_win_set_menu_checks(window, paused ? 1 : 0, seamless ? 1 : 0, fullscreen ? 1 : 0);
         if (X86::HostClipboard::Guest().generation != guest_clip)
         {
             guest_clip = X86::HostClipboard::Guest().generation;
@@ -969,6 +1354,11 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", session.app->Error());
 
     SyncSeamless(seamless_windows, false);
+    X86::Application::SetHostCursorProvider(nullptr, nullptr);
+    mouse_window = nullptr;
+    SDL_SetRelativeMouseMode(SDL_FALSE);
+    SDL_SetWindowGrab(window, SDL_FALSE);
+    SDL_ShowCursor(SDL_ENABLE);
     X86::HostClipboard::SetProvider(nullptr);
     if (texture) SDL_DestroyTexture(texture);
     if (renderer) SDL_DestroyRenderer(renderer);

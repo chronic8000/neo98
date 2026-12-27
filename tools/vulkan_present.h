@@ -237,7 +237,20 @@ class Desktop final : public Painter
         if (!(caps.supportedCompositeAlpha & info.compositeAlpha))
             info.compositeAlpha = VkCompositeAlphaFlagBitsKHR(caps.supportedCompositeAlpha & -caps.supportedCompositeAlpha);
         info.presentMode = mode; info.clipped = VK_TRUE;
-        if (!Good(vkCreateSwapchainKHR(device, &info, nullptr, &swapchain), "swapchain")) return false;
+        VkResult created = vkCreateSwapchainKHR(device, &info, nullptr, &swapchain);
+        if (created != VK_SUCCESS && (info.presentMode != VK_PRESENT_MODE_FIFO_KHR || info.minImageCount > caps.minImageCount)) {
+            info.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+            info.minImageCount = std::max(2u, caps.minImageCount);
+            if (caps.maxImageCount) info.minImageCount = std::min(info.minImageCount, caps.maxImageCount);
+            created = vkCreateSwapchainKHR(device, &info, nullptr, &swapchain);
+            if (created == VK_SUCCESS) mode = info.presentMode;
+        }
+        if (!Good(created, "swapchain")) {
+            fprintf(stderr, "NEO98 Vulkan swapchain params: extent=%ux%u fmt=%d cs=%d mode=%d minImg=%u usage=0x%x preT=0x%x alpha=0x%x (arg=%dx%d)\n",
+                    info.imageExtent.width, info.imageExtent.height, info.imageFormat, info.imageColorSpace,
+                    info.presentMode, info.minImageCount, info.imageUsage, info.preTransform, info.compositeAlpha, w, h);
+            return false;
+        }
         if (!MakePass(format->format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)) return false;
         vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
         std::vector<VkImage> images(count);

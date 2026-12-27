@@ -57,10 +57,16 @@ struct Compiler
             }
         }
 #endif
+#ifdef _WIN32
+        library = dlopen(path ? path : "libshaderc_shared.dll", RTLD_NOW | RTLD_LOCAL);
+        if (!library && !path)
+            library = dlopen("C:\\msys64\\clangarm64\\bin\\libshaderc_shared.dll", RTLD_NOW | RTLD_LOCAL);
+#else
         library = dlopen(path ? path : "libshaderc.so.1", RTLD_NOW | RTLD_LOCAL);
         if (!library && !path)
             library =
                 dlopen("build/toolchain/usr/lib/x86_64-linux-gnu/libshaderc.so.1", RTLD_NOW | RTLD_LOCAL);
+#endif
         if (!library)
             return false;
         if (!Symbol(initialize, "shaderc_compiler_initialize") ||

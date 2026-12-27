@@ -138,7 +138,7 @@ inline float *Transform(Gpu::State &s, unsigned type)
     if (type == 3) return s.projection;
     if (type >= 4 && type <= 6) return s.world[type - 3];
     if (type >= 16 && type < 16 + Gpu::State::Stages) return s.texture[type - 16];
-    if (type >= 256 && type < 260) return s.world[type - 256];
+    if (type >= 256 && type < 256 + Gpu::State::WorldMatrices) return s.world[type - 256];
     return nullptr;
 }
 

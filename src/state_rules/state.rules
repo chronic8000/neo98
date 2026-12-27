@@ -47,6 +47,10 @@ var MachineState::(anonymous namespace)::last_numbers host       # numbers of th
 var MachineState::(anonymous namespace)::last_end_pointers host # diagnostics of the last load in this process
 var MachineState::(anonymous namespace)::Regions()::regions host # where this process reserved its regions
 var MachineState::(anonymous namespace)::Interned()::strings host # strings a load copied into this process
+field Sound::Synth::sf2 host                                     # host-side TinySoundFont instance; reloaded on demand
+var Sound::(anonymous namespace)::sf2_mutex host                 # host-side SoundFont lock
+var Sound::(anonymous namespace)::sf2_path host                  # host-side SoundFont path
+var Sound::(anonymous namespace)::sf2_global_gen host            # host-side SoundFont generation counter
 
 # ---- Not saved yet: CanSave refuses a machine that has them ----
 var X86::(anonymous namespace)::open_requests host               # what the guest asked the Mac to open, until the host takes it

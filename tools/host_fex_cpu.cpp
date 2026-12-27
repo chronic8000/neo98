@@ -221,7 +221,11 @@ void GlobalInit()
     f.SupportsRPRES = Feature("hw.optional.arm.FEAT_RPRES");
     f.SupportsAFP = Feature("hw.optional.arm.FEAT_AFP");
     f.SupportsI8MM = Feature("hw.optional.arm.FEAT_I8MM");
+#ifdef _WIN32
+    f.SupportsPreserveAllABI = 0;
+#else
     f.SupportsPreserveAllABI = 1;
+#endif
     f.HostType = FEXCore::HostFeatures::HostTypeEnum::Wow64;
 #ifdef _WIN32
     // MIDR_EL1 is not readable from user mode. Windows stores it as CP 4000.

@@ -2012,14 +2012,22 @@ bool Application::HalSurfaceView(unsigned lcl, Gpu::Surface &view)
         view.key_low = Read32(lcl + H::SurfaceLocal::SourceColorKey);
         view.key_high = Read32(lcl + H::SurfaceLocal::SourceColorKey + 4);
     }
-    if (view.width <= 0 || view.height <= 0 || view.pitch <= 0) return false;
+    if (view.width <= 0 || view.height <= 0 || view.pitch <= 0)
+    {
+        DriverTrace("DDHAL surface view invalid dimensions/pitch", view.fourcc);
+        return false;
+    }
     const unsigned fp = Read32(gbl + H::SurfaceGlobal::VidMem);
     view.slices = int(HalVolumeSlices(lcl));
     unsigned bytes = unsigned(view.pitch) * unsigned(view.height) * unsigned(view.slices ? view.slices : 1);
     if (view.fourcc)
     {
         // A block compressed surface: its lPitch is its linear size.
-        if (!BlockBytes(view.fourcc)) return false;
+        if (!BlockBytes(view.fourcc))
+        {
+            DriverTrace("DDHAL surface view unsupported fourcc", view.fourcc);
+            return false;
+        }
         view.pitch = int(BlockPitch(unsigned(view.width), view.fourcc));
         bytes = LinearSize(unsigned(view.width), unsigned(view.height), view.fourcc);
     }
@@ -3883,16 +3891,18 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
             break;
         }
         case H::DP2::TriangleFanImm:
+        case H::DP2::ClippedTriangleFan:
         case H::DP2::LineListImm:
         {
             // The vertices follow the command inline, after the edge flags of
             // a fan, aligned to four bytes.
-            const unsigned vertices = op == H::DP2::TriangleFanImm ? count + 2 : count * 2;
-            if (op == H::DP2::TriangleFanImm) at += 4;
+            const bool is_fan = op == H::DP2::TriangleFanImm || op == H::DP2::ClippedTriangleFan;
+            const unsigned vertices = is_fan ? count + 2 : count * 2;
+            if (is_fan) at += 4;
             at = (at + 3) & ~3u;
             if (at + vertices * stride > command_length) return fail(start, "DDHAL DP2 truncated immediate vertices");
             Gpu::Draw d;
-            d.primitive = op == H::DP2::TriangleFanImm ? Gpu::TriangleFan : Gpu::LineList;
+            d.primitive = is_fan ? Gpu::TriangleFan : Gpu::LineList;
             d.primitive_count = count;
             if (count)
             {
@@ -4601,7 +4611,13 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
             Free(next);
             if (result || resume < command_base || resume - command_base <= start ||
                 resume - command_base > command_length)
+            {
+                char text[160];
+                snprintf(text, sizeof text, "DDHAL DP2 refused op=%u count=%u at=%u/%u result=%08x resume=%08x",
+                         op, count, start, command_length, result, resume);
+                DriverTrace(text, start);
                 return fail(start, "DDHAL DP2 runtime parser refused command", result != H::D3DERR_COMMAND_UNPARSED);
+            }
             at = resume - command_base;
             break;
         }

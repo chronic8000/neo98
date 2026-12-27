@@ -255,7 +255,9 @@ sheet with the files it names, or a folder. Inserting or ejecting one does
 not restart Windows 98 or the host. Hard disks are folders: `--drive D=FOLDER`
 or **Choose drive D…**. `--cdrom IMAGE` mounts a disc when the host starts.
 Copying an installer into `build\win98-c` puts it on drive C:. F11 switches
-fullscreen. Ctrl+Shift+M pauses the machine.
+fullscreen. Ctrl+Shift+M pauses the machine. A game that captures the mouse
+keeps looking past the edge of the window. Ctrl+Alt, or **Machine → Release
+mouse**, gives the pointer back; a click in the window takes it again.
 
 ```sh
 C:/msys64/clangarm64/bin/python.exe neo98.py run --drive "D=C:/path/to/folder" --cdrom C:/path/to/game.iso

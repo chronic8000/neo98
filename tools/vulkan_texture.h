@@ -134,6 +134,9 @@ inline bool Decode(const Gpu::Surface &s, std::vector<unsigned char> &out)
                             p[3] = static_cast<unsigned char>(((block[n / 2] >> ((n & 1) * 4)) & 15) * 17);
                         else if (version == '4' || version == '5')
                             p[3] = alphas[(alpha_indices >> (n * 3)) & 7];
+                        if ((version == '2' || version == '4') && p[3] > 0 && p[3] < 255)
+                            for (unsigned c = 0; c < 3; ++c)
+                                p[c] = static_cast<unsigned char>(std::min(255u, (unsigned(p[c]) * 255u + p[3] / 2u) / p[3]));
                     }
             }
         return true;

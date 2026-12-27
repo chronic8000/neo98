@@ -108,7 +108,7 @@ Setup asks for the product key and installs Windows into `build\win98-c`. After 
 
 **On Linux** the commands are in the menu bar of the Neo98 window. Drive D: and CDs are in the **Drives** menu, and **Machine → Release mouse** gets the mouse back. Ctrl+Shift+M opens the machine menu, Ctrl+Shift+S switches seamless mode and F11 fullscreen.
 
-**On Windows** the commands are in the **Machine** menu. **Choose drive D…** turns a folder into drive D:. **Mount ISO or CUE as CD-ROM…** and **Mount folder as CD-ROM…** insert a disc while Windows 98 is running, and **Eject CD-ROM** takes it out. F11 switches fullscreen, and Ctrl+Shift+M pauses the machine.
+**On Windows** the commands are in the **Machine** menu. **Choose drive D…** turns a folder into drive D:. **Mount ISO or CUE as CD-ROM…** and **Mount folder as CD-ROM…** insert a disc while Windows 98 is running, and **Eject CD-ROM** takes it out. F11 switches fullscreen, and Ctrl+Shift+M pauses the machine. A game that captures the mouse keeps looking past the edge of the window. Ctrl+Alt, or **Machine → Release mouse**, gives the pointer back; a click in the window takes it again.
 
 **Updates.** Neo98 asks GitHub once a day whether there is a new version, downloads it and installs it the next time you start Neo98. **Check for updates…** in the Neo98 menu (on Linux in the **Help** menu) does it right away, and **Install updates automatically** below it turns it off. Nothing about you or your computer is sent. A new version sometimes cannot load saved states of game machines from the old one; Neo98 asks you first when that would happen to yours. [docs/UPDATES.md](docs/UPDATES.md) has the details.
 
