@@ -4,10 +4,11 @@
 
 tools/thread_wake_fixture.c lets threads and a second process wait for events,
 semaphores and a mutex, signals them and takes the signal back at once
-(src/x86_multiwait.cpp, SatisfyWaits). Then a thread takes a lock, makes all
-its calls while it holds it, and works without calls outside: another thread
-has to find the lock open now and then (src/x86_app.cpp, Slice). The runtime
-of .NET lives on both.
+(src/x86_multiwait.cpp, SatisfyWaits). A waiter of a higher priority has run
+before the signaling call is over (Application::WakeThread). Then a thread
+takes a lock, makes all its calls while it holds it, and works without calls
+outside: another thread has to find the lock open now and then
+(src/x86_app.cpp, Slice). The runtime of .NET lives on the first and the last.
 
 The order was read in VWIN32's code (the services of SetEvent, PulseEvent,
 ReleaseSemaphore and ReleaseMutex); it was not measured in Windows 98 SE.
@@ -36,8 +37,8 @@ EXPECTED = [
     'set and reset, one=0', 'set and reset, any=1', 'the same twice=ffffffff', 'pulse, first=0', 'pulse, second=102',
     'event taken back=102', 'event, waiter=0', 'count before=0', 'semaphore taken back=102', 'semaphore, first=0',
     'semaphore, second=0', 'mutex taken back=102', 'mutex, waiter=0', 'mutex after that=0', 'all, one missing=102',
-    'all, still there=0', 'all, both=0', 'all, used up=102', 'order=123', 'child=1', 'other process=20',
-    'lock seen open=1']
+    'all, still there=0', 'all, both=0', 'all, used up=102', 'order=123', 'at once, event=1', 'at once, pulse=1',
+    'at once, semaphore=1', 'at once, mutex=1', 'at once, section=1', 'child=1', 'other process=20', 'lock seen open=1']
 
 
 def main():

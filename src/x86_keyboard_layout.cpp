@@ -178,7 +178,7 @@ unsigned Application::KeyboardGameApi(ApiName name,const unsigned *a){
         // Sam's value 4, and the mode chosen by A and ExA is the same for
         // 0, 1, 2, 4, 8 and ~0 (display_flags_fixture.c).
         // Keep the separate check of the refresh rate this driver offers.
-        if((fields&0x400000)&&Read32(a[0]+120)>1&&Read32(a[0]+120)!=60)return ~1u;
+        if((fields&0x400000)&&Read32(a[0]+120)>1&&Read32(a[0]+120)!=UsualRefresh&&Read32(a[0]+120)!=RefreshHertz())return ~1u;
         return ChangeDisplaySettings(a[0],a[1]);
     }
     API_CASE("MapVirtualKeyA"){

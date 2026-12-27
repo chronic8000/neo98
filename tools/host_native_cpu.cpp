@@ -935,6 +935,46 @@ class NativeCpu : public Cpu
         state.regs[Reg::Eip] += (immediate ? 2 : 1) + prefix;
         return true;
     }
+    // An alignment check (trap 17) is none of the guest's faults. The flag AC
+    // checks accesses only with AM set in CR0. Linux sets it, Windows 98 does
+    // not, and the usual test for a 486 turns the flag over and leaves it:
+    // Enter the Matrix goes on with it set and reads a dword at an odd
+    // address in its next function. The flag goes, and the instruction runs
+    // again. PUSHF on a stack that is not aligned is done here instead, with
+    // the flag in what it stores: the test asks for it that way, and a
+    // processor that loses the flag is a 386. False without the flag: a
+    // kernel with split_lock_detect=fatal reports a LOCK across two cache
+    // lines with this trap too, and running that again changes nothing.
+    bool AlignmentCheck()
+    {
+        constexpr unsigned Ac = 0x40000;
+        if (!(state.regs[Reg::Eflags] & Ac)) return false;
+        const unsigned ip = InstructionAddress();
+        unsigned char op = 0;
+        const bool prefix = !Read(ip, &op, 1) && op == 0x66;
+        if ((!prefix || !Read(ip + 1, &op, 1)) && op == 0x9c)
+        {
+            const unsigned size = Bits32(state.regs[Reg::Cs]) != prefix ? 4 : 2;
+            const unsigned mask = Bits32(state.regs[Reg::Ss]) ? ~0u : 0xffffu;
+            const unsigned top = (state.regs[Reg::Esp] - size) & mask;
+            const unsigned address = Base(state.regs[Reg::Ss]) + top;
+            constexpr unsigned Writable = Mapped | Prot::Write;
+            if (top <= mask - (size - 1) && (rights[address / Page] & Writable) == Writable &&
+                (rights[(address + size - 1) / Page] & Writable) == Writable)
+            {
+                // RF and VM are clear in the stored flags.
+                const unsigned flags = state.regs[Reg::Eflags] & 0xfcffff;
+                if (!Write(address, &flags, size))
+                {
+                    state.regs[Reg::Esp] = (state.regs[Reg::Esp] & ~mask) | top;
+                    state.regs[Reg::Eip] += 1 + prefix;
+                    return true;
+                }
+            }
+        }
+        state.regs[Reg::Eflags] &= ~Ac;
+        return true;
+    }
     // UMIP prevents legacy ring-3 reads of CPU status on current Linux.
     // Windows 98 DLLs use SMSW to check that the FPU is enabled. The thread
     // pool of .NET tells the processors apart by the address SGDT stores.
@@ -1460,6 +1500,7 @@ class NativeCpu : public Cpu
             }
             unsigned trap = 0, hardware_error = 0;
             if (!HardwareFault(trap, hardware_error)) return CpuError::Exception;
+            if (trap == 17 && AlignmentCheck()) continue;
             if (trap != 14)
             {
                 // A native segment load can trap in the uninterrupted path.

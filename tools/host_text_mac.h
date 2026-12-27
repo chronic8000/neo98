@@ -69,6 +69,8 @@ inline NSDictionary<NSString *, NSString *> *SpanishTexts()
             @"Reiniciar",
         @"Restart (guest not responding)" :
             @"Reiniciar (Windows no responde)",
+        @"Restart in safe mode" :
+            @"Reiniciar en modo a prueba de fallos",
         @"Write crash report" :
             @"Generar informe de fallos",
         @"Pause" :
@@ -133,6 +135,10 @@ inline NSDictionary<NSString *, NSString *> *SpanishTexts()
             @"Escala 1x",
         @"Scale 2x" :
             @"Escala 2x",
+        @"Refresh rate" :
+            @"Frecuencia de actualización",
+        @"Same as the monitor (%@ Hz)" :
+            @"La misma que la del monitor (%@ Hz)",
         @"Fullscreen" :
             @"Pantalla completa",
         @"Seamless" :

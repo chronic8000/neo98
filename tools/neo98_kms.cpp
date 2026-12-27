@@ -112,6 +112,15 @@ int main(int argc, char **argv)
             return 0;
         }))
         return session.forwarded ? 0 : 1;
+    {
+        // The refresh rate of Windows (tools/host_refresh.h). The pictures
+        // reach the screen with its page flips, whatever the rate.
+        const unsigned monitor = HostRefresh::MonitorOr(int((output->Refresh() + 500) / 1000));
+        X86::Application::SetRefreshRate(HostRefresh::Guest(options.refresh, monitor));
+        if (options.refresh != HostRefresh::Usual)
+            fprintf(stderr, "NEO98 KMS refresh choice=%s guest=%u monitor=%u\n", HostRefresh::Text(options.refresh).c_str(),
+                    X86::Application::RefreshHertz(), monitor);
+    }
     User::ShowPointer(true);
     // A full-screen program the GPU draws: its picture goes to the screen as
     // it is. The guest reads it back only when it looks at the bytes

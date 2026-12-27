@@ -30,6 +30,31 @@ else:
               '-I', str(ROOT / 'src/win32/include'), '-include', str(ROOT / 'src/win32/neo98_win32_prelude.h')]
 
 
+def macos_sdk_flags():
+    """The SDK the Mac host compiles and links against: SDKROOT when it is
+    set, otherwise the one xcrun names for the active developer directory, the
+    newest it has, as Apple's clang takes it. Homebrew's clang reads a config
+    file of the running macOS instead (/opt/homebrew/etc/clang/
+    arm64-apple-macosx14.cfg names MacOSX14.sdk), whose -isysroot beats
+    SDKROOT; on macOS 14 that is the 14.5 SDK, which lacks NSMenuItem.subtitle
+    of tools/host_game_menu.mm. A later -isysroot wins over the config file's.
+    The SDK sets no deployment target: the triple of the config keeps it."""
+    if sys.platform != 'darwin':
+        return []
+    sdk = os.environ.get('SDKROOT')
+    if not sdk:
+        try:
+            sdk = subprocess.run(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], capture_output=True,
+                                 text=True, check=True).stdout.strip()
+        except (OSError, subprocess.CalledProcessError):
+            return []
+    return ['-isysroot', sdk] if sdk and Path(sdk).is_dir() else []
+
+
+MACOS_SDK_FLAGS = macos_sdk_flags()
+FLAGS += MACOS_SDK_FLAGS
+
+
 def export_contract_assets():
     """Public builds use the checked-in API contracts, without Windows media."""
     for name in ('export_contract', 'native_module_exports', 'kernel_unsupported'):
@@ -499,7 +524,7 @@ def build_test(source, name, *, prepare_assets=True, dos_vm=False, vulkan=None):
     return binary
 
 
-FAST_FLAGS = ['-std=c++17', '-O2', '-g', '-Werror=implicit-fallthrough']
+FAST_FLAGS = ['-std=c++17', '-O2', '-g', '-Werror=implicit-fallthrough', *MACOS_SDK_FLAGS]
 if sys.platform == 'win32':
     FAST_FLAGS += ['-ffixed-x18', '-D_WIN32_WINNT=0x0A00', '-Wno-c++11-narrowing', '-I', str(ROOT / 'src/win32'),
                    '-I', str(ROOT / 'src/win32/include'), '-include', str(ROOT / 'src/win32/neo98_win32_prelude.h')]

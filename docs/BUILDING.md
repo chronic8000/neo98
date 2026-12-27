@@ -295,6 +295,12 @@ of the GPL components in the app (Unicorn, DOSBox Pure and the FreeDOS boot
 sector) and `SHA256SUMS`. The GitHub workflow in `.github/workflows` does
 the same when a `v*` tag is pushed.
 
+The Mac app names the oldest macOS it starts on by its own files
+(`tools/mac_app.py`, `app_minimum`): the libraries of Homebrew are made for
+the macOS of the machine that builds it, so an app you build yourself needs
+your macOS or a newer one. A release is only built if that is the version in
+`README.md` (`tools/test_mac_app_minimum_host.py`).
+
 The workflow sets `NEO98_RELEASE_VERSION` to the tag. With it the packages
 know their version and update themselves ([UPDATES.md](UPDATES.md)), and the
 release gets a `latest.json`, by which installed copies find it. They do so

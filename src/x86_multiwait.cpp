@@ -164,6 +164,7 @@ void Application::SatisfyWaits(unsigned kind,unsigned object){
   }
   if(!process)return;
   process->EndObjectWait(thread,index);
+  process->WakeThread(thread);
  }
 }
 void Application::SignalEvent(unsigned object){events[object].signaled=true;SatisfyWaits(1,object);}

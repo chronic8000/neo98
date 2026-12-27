@@ -2,6 +2,7 @@
 // The macOS menu bar of the host window; see tools/host_menu.h and
 //
 #include "host_menu.h"
+#include "host_refresh.h"
 #include "host_text_mac.h"
 #import <AppKit/AppKit.h>
 #import <objc/runtime.h>
@@ -25,7 +26,9 @@ bool panel_answered = false;
 NSMenuItem *com_items[4], *cdrom_info, *drive_info, *eject_item, *scale_items[2], *fullscreen_item, *reboot_item, *mouse_item, *online_item, *pause_item, *pause_unfocused_item, *state_line, *state_save_item, *state_load_item, *state_list_item, *state_info,
     *network_info, *listen_item, *wifi_item, *microphone_item, *seamless_item, *seamless_taskbar_item, *seamless_windows_item,
     *seamless_icons_item, *seamless_dock_item, *wheel_focus_item, *update_item, *update_automatic_item;
-NSMenu *windows_menu;
+NSMenu *windows_menu, *refresh_menu;
+// The choice and the rate of the monitor the refresh rate menu was built for.
+std::pair<unsigned, unsigned> refresh_shown;
 std::vector<std::pair<unsigned, std::string>> listed_windows;
 // The menu bar shows in full screen (FullScreenMenuBar) until a choice in it.
 bool full_screen_menu = false;
@@ -120,6 +123,8 @@ std::string com_endpoints[4];
     using HostMenu::Action;
     if ([name isEqualToString:@"reboot"])
         Push(Action::Reboot);
+    else if ([name isEqualToString:@"reboot-safe"])
+        Push(Action::Reboot, 1);
     else if ([name isEqualToString:@"report"])
         Push(Action::Report);
     else if ([name isEqualToString:@"cdrom-insert"])
@@ -147,6 +152,8 @@ std::string com_endpoints[4];
         Push(Action::Scale, 1);
     else if ([name isEqualToString:@"scale-2"])
         Push(Action::Scale, 2);
+    else if ([name hasPrefix:@"refresh-"])
+        Push(Action::RefreshRate, (int)item.tag);
     else if ([name isEqualToString:@"fullscreen"])
         Push(Action::Fullscreen);
     else if ([name isEqualToString:@"seamless"])
@@ -522,6 +529,7 @@ bool Install()
         // Cmd+R alone stays with the guest: it is Win+R, the Run dialog.
         reboot_item = Item(machine, @"Restart", @"reboot", @"r",
                            NSEventModifierFlagCommand | NSEventModifierFlagShift);
+        Item(machine, @"Restart in safe mode", @"reboot-safe", nil);
         Item(machine, @"Write crash report", @"report", @"b",
              NSEventModifierFlagCommand | NSEventModifierFlagShift);
         // The whole machine stands and goes on. With Shift,
@@ -574,6 +582,8 @@ bool Install()
         NSMenu *view = Submenu(bar, @"View");
         scale_items[0] = Item(view, @"Scale 1x", @"scale-1", @"1");
         scale_items[1] = Item(view, @"Scale 2x", @"scale-2", @"2");
+        refresh_menu = Submenu(view, @"Refresh rate");
+        refresh_shown = {~0u, 0};
         [view addItem:[NSMenuItem separatorItem]];
         fullscreen_item = Item(view, @"Fullscreen", @"fullscreen", @"f",
                                NSEventModifierFlagCommand | NSEventModifierFlagControl);
@@ -637,6 +647,23 @@ NSMenu *DockMenu()
 NSMenu *DockMenuOfDelegate(id, SEL, NSApplication *) { return DockMenu(); }
 } // namespace
 
+// View > Refresh rate: the rates the monitor can show, and the chosen one
+// (tools/host_refresh.h).
+static void UpdateRefresh(unsigned choice, unsigned monitor)
+{
+    if (refresh_shown == std::pair(choice, monitor))
+        return;
+    refresh_shown = {choice, monitor};
+    [refresh_menu removeAllItems];
+    for (const auto &rate : HostRefresh::Menu(choice, monitor))
+    {
+        NSMenuItem *item = Item(refresh_menu, [NSString stringWithUTF8String:rate.label.c_str()],
+                                [NSString stringWithFormat:@"refresh-%s", HostRefresh::Text(rate.choice).c_str()], nil);
+        item.tag = (NSInteger)rate.choice;
+        item.state = rate.choice == choice ? NSControlStateValueOn : NSControlStateValueOff;
+    }
+}
+
 void Update(const State &state)
 {
     dos_program = state.dos_program;
@@ -647,6 +674,7 @@ void Update(const State &state)
         const bool windowed = !state.fullscreen && !state.seamless;
         scale_items[0].state = state.scale == 1 && windowed ? NSControlStateValueOn : NSControlStateValueOff;
         scale_items[1].state = state.scale == 2 && windowed ? NSControlStateValueOn : NSControlStateValueOff;
+        UpdateRefresh(state.refresh, state.monitor_refresh);
         fullscreen_item.state = state.fullscreen ? NSControlStateValueOn : NSControlStateValueOff;
         seamless_item.state = state.seamless ? NSControlStateValueOn : NSControlStateValueOff;
         seamless_taskbar_item.state = state.seamless_taskbar ? NSControlStateValueOn : NSControlStateValueOff;

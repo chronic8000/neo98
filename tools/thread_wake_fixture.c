@@ -4,6 +4,8 @@
    those that wait, and the thread that signals cannot take the object from
    them. Of several threads that wait the one of the highest priority comes
    first, then the one that waits longest.
+   A waiter of a higher priority runs before the next instruction of the thread
+   that signals (Command & Conquer 95 crashed without that).
    The last part is about the end of a turn: a thread that calls only while it
    holds a lock must lose the processor outside of it too.
    tools/test_thread_wake_host.py runs it. */
@@ -59,6 +61,41 @@ static unsigned end(struct wait *w)
     WaitForSingleObject(w->thread, 5000);
     CloseHandle(w->thread);
     return w->result;
+}
+
+static CRITICAL_SECTION section;
+static volatile LONG ran;
+
+static DWORD WINAPI urgent(void *object)
+{
+    if (object) WaitForSingleObject(object, 5000);
+    else EnterCriticalSection(&section);
+    ran = 1;
+    if (!object) LeaveCriticalSection(&section);
+    return 0;
+}
+
+/* What the thread that signals sees of the waiter right behind its call. */
+static void at_once(const char *name, HANDLE object, int kind)
+{
+    DWORD id;
+    LONG seen;
+    HANDLE thread;
+    ran = 0;
+    if (kind == 4) EnterCriticalSection(&section);
+    thread = CreateThread(0, 0, urgent, object, CREATE_SUSPENDED, &id);
+    SetThreadPriority(thread, THREAD_PRIORITY_TIME_CRITICAL);
+    ResumeThread(thread);
+    Sleep(30); /* it stands in its wait now */
+    if (kind == 0) SetEvent(object);
+    else if (kind == 1) PulseEvent(object);
+    else if (kind == 2) ReleaseSemaphore(object, 1, 0);
+    else if (kind == 3) ReleaseMutex(object);
+    else LeaveCriticalSection(&section);
+    seen = ran;
+    WaitForSingleObject(thread, 6000);
+    CloseHandle(thread);
+    say(name, seen);
 }
 
 static DWORD WINAPI holder(void *unused)
@@ -159,6 +196,13 @@ void __stdcall mainCRTStartup(void)
     end(&b);
     end(&c);
     say("order", c.order << 8 | a.order << 4 | b.order);
+
+    InitializeCriticalSection(&section);
+    at_once("at once, event", CreateEventA(0, FALSE, FALSE, 0), 0);
+    at_once("at once, pulse", CreateEventA(0, FALSE, FALSE, 0), 1);
+    at_once("at once, semaphore", CreateSemaphoreA(0, 0, 5, 0), 2);
+    at_once("at once, mutex", CreateMutexA(0, TRUE, 0), 3);
+    at_once("at once, section", 0, 4);
 
     manual = CreateEventA(0, TRUE, FALSE, "Neo98 wake");
     ready = CreateEventA(0, FALSE, FALSE, "Neo98 ready");

@@ -8,7 +8,6 @@ See docs/FREEDOS-BOOT.md for provenance and the two-boot protocol.
 from pathlib import Path
 import hashlib
 import os
-import shutil
 import subprocess
 import tempfile
 
@@ -16,14 +15,8 @@ import win98_iso
 
 BOOT_DIRECTORY = Path(__file__).resolve().parent / 'freedos_boot'
 BOOT_SHA256 = '16fc322080d3363e920edd677824d3f5c0d880620decd78d0fba7ed6b1ccfcf2'
-MIN_FREE = 8 * 1024**3
 BOOT_FILES = ('WINBOOT.SYS', 'COMMAND.COM', 'HIMEM.SYS', 'OAKCDROM.SYS',
               'MSCDEX.EXE', 'FDISK.EXE')
-
-
-def _space(path):
-    if shutil.disk_usage(path).free < MIN_FREE:
-        raise RuntimeError('FreeDOS bootstrap requires at least 8 GiB free space')
 
 
 def boot_sector():
@@ -80,7 +73,6 @@ def extract_boot_files(iso):
         data = win98_iso._read(image, lba * win98_iso.SECTOR, size)
     info = win98_iso._cabinet(data, size, 'BASE5.CAB')
     with tempfile.TemporaryDirectory(prefix='neo98-boot-cab-') as directory:
-        _space(directory)
         cabinet = Path(directory) / 'BASE5.CAB'
         _private_write(cabinet, data)
         result = {}
@@ -111,7 +103,6 @@ def prepare_bootstrap(iso, disk, floppy, answer, scratch, *, cache_dir=None,
     QEMU once with floppy, then without it after SYS_OK and a clean reboot.
     """
     scratch = Path(scratch)
-    _space(scratch)
     originals = extract_boot_files(iso)
     # cache_dir is retained in the API; the tiny GPL boot sector is bundled,
     # so this path performs no downloads and writes nothing to the app bundle.

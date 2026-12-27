@@ -87,6 +87,40 @@ def require_commands():
         raise RuntimeError("Missing " + ", ".join(missing) + ". Install: " + install)
 
 
+# The disk image and the folder copied from it take about 600 MB; the rest is
+# for what Windows writes while it installs.
+INSTALL_SPACE = 2 << 30
+
+
+def check_space(work, folder):
+    """Refuse an installation that would run out of space on its way."""
+    for path in (work, folder):
+        path = Path(path).absolute()
+        while not path.exists():
+            path = path.parent
+        free = shutil.disk_usage(path).free
+        if free < INSTALL_SPACE:
+            raise RuntimeError(f"Not enough free disk space to install Windows 98: {INSTALL_SPACE >> 20} MiB "
+                               f"required, {free >> 20} MiB available.")
+
+
+def use_work_for_temporary_files(work_root):
+    """Keep temporary files on the disk of the installation.
+
+    /tmp is a RAM disk on Fedora, Arch and others: too small for an ISO out of
+    an archive, and full with hundreds of GB free on the disk. TMPDIR still
+    chooses another place.
+    """
+    if os.environ.get("TMPDIR"):
+        return None
+    directory = work_root / "temporary"
+    # A setup that was killed leaves its copy of the ISO.
+    shutil.rmtree(directory, ignore_errors=True)
+    directory.mkdir(parents=True, mode=0o700)
+    tempfile.tempdir = str(directory)
+    return directory
+
+
 def check_boot_files(boot_image, scratch_root=None):
     with tempfile.TemporaryDirectory(dir=scratch_root or BUILD) as temp:
         floppy = Path(temp) / "boot.img"
@@ -1092,6 +1126,7 @@ def _setup_iso(iso=None, timeout=7200, reset=False, folder=None, work_root=None,
         # The assistant has no --reset; an unfinished attempt starts over.
         shutil.rmtree(work)
     product_key = read_product_key(product_key)
+    check_space(work, folder)
     work.mkdir(parents=True, mode=0o700)
     floppy = work / "setup-floppy.img"
     try:
@@ -1239,7 +1274,9 @@ def main(argv=None):
     folder = Path(args.target) if args.target else win98_c.FOLDER
     work_root = Path(args.work) if args.work else BUILD / "setup-win98"
     was_ready = win98_c.ready(folder)
+    temporary, previous = None, tempfile.tempdir
     try:
+        temporary = use_work_for_temporary_files(work_root)
         return setup(args.iso, args.timeout, args.reset, folder, work_root, key, args.user,
                      keep_install=args.keep_install or not args.user, preview=args.preview)
     except KeyMissing as error:
@@ -1275,6 +1312,10 @@ def main(argv=None):
             message += '; ' + '; '.join(log_errors)
         print("setup: cancelled" if cancelled else f"setup: ERROR: {message}", flush=True)
         return 2 if cancelled else 1
+    finally:
+        if temporary:
+            tempfile.tempdir = previous
+            shutil.rmtree(temporary, ignore_errors=True)
 
 
 if __name__ == "__main__":
