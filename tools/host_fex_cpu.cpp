@@ -127,10 +127,25 @@ FEXCore::HostFeatures host_features;
 bool Feature(const char *name)
 {
 #ifdef _WIN32
-    // Snapdragon X reports the ARMv8 crypto and atomics the translator asks
-    // about. A missing optional feature only drops that instruction path.
-    (void)name;
-    return true;
+    if (!name)
+        return false;
+    if (!strcmp(name, "hw.optional.armv8_crc32"))
+        return IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE) != 0;
+    if (!strcmp(name, "hw.optional.arm.FEAT_LSE"))
+        return IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE) != 0;
+    if (!strcmp(name, "hw.optional.arm.FEAT_LRCPC"))
+        return IsProcessorFeaturePresent(PF_ARM_V83_LRCPC_INSTRUCTIONS_AVAILABLE) != 0;
+    if (!strcmp(name, "hw.optional.arm.FEAT_AES") ||
+        !strcmp(name, "hw.optional.arm.FEAT_SHA256") ||
+        !strcmp(name, "hw.optional.arm.FEAT_PMULL"))
+        return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) != 0;
+    if (!strcmp(name, "hw.optional.arm.FEAT_DotProd"))
+        return IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE) != 0;
+    if (!strcmp(name, "hw.optional.arm.FEAT_I8MM"))
+        return IsProcessorFeaturePresent(PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE) != 0;
+    // Unknown/unexposed features (e.g. CSSC, AFP, RPRES, FlagM/FlagM2, FRINTTS,
+    // LRCPC2, FCMA) default to false so FEX never emits unsupported instructions.
+    return false;
 #else
     int value = 0;
     size_t size = sizeof value;
@@ -718,6 +733,7 @@ class FexCpu final : public Cpu
     bool BackPrivate(uint64_t first, uint64_t count)
     {
         const uint64_t bytes = HostPageBytes();
+#ifdef _WIN32
         for (uint64_t h = first; h < first + count; ++h)
         {
             if (mmap(WindowHost(h), bytes, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
@@ -729,6 +745,20 @@ class FexCpu final : public Cpu
             host_prot[h] = PROT_READ | PROT_WRITE;
             shared_source.erase(h);
         }
+#else
+        const uint64_t span = count * bytes;
+        if (mmap(WindowHost(first), span, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == MAP_FAILED)
+            return false;
+        if (!Alias(DirectHost(first), WindowHost(first), span))
+            return false;
+        mprotect(DirectHost(first), span, PROT_READ | PROT_WRITE);
+        for (uint64_t h = first; h < first + count; ++h)
+        {
+            host_backed[h] = 1;
+            host_prot[h] = PROT_READ | PROT_WRITE;
+            shared_source.erase(h);
+        }
+#endif
         return true;
     }
     bool BackShared(uint64_t h, uint64_t source)
