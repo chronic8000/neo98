@@ -2236,7 +2236,7 @@ class Vulkan final : public Gpu::Backend
     }
     bool ContinueBatch()
     {
-        if (descriptor_sets.size() < 256)
+        if (descriptor_sets.size() < 128 && draw_at < 64 && upload_at < 64)
             return true;
         const auto saved_target = target, saved_depth = depth;
         Gpu::Surface saved_textures[8];
