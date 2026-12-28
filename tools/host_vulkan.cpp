@@ -2075,27 +2075,35 @@ class Vulkan final : public Gpu::Backend
                     { texture_transforms |= 1u << stage; break; }
         if (state.render[137] && !programmable_vertex && !f.transformed && !f.clip_space)
         {
-            static unsigned lit_logged = 0;
+            static unsigned lit1_logged = 0, lit8_logged = 0;
             unsigned active = 0;
+            int first_enabled = -1;
             for (unsigned li = 0; li < Gpu::State::Lights; ++li)
-                if (state.lights[li].enabled) ++active;
-            if (active >= 1 && lit_logged < 12 && (draw.vertex_count >= 500 || active == 8))
+                if (state.lights[li].enabled)
+                {
+                    if (first_enabled < 0) first_enabled = int(li);
+                    ++active;
+                }
+            const bool want1 = active == 1 && lit1_logged < 4 && draw.vertex_count >= 500;
+            const bool want8 = active >= 8 && lit8_logged < 4 && draw.vertex_count >= 500;
+            if ((want1 || want8) && first_enabled >= 0)
             {
-                ++lit_logged;
-                const auto &l0 = state.lights[0];
-                char msg[320];
+                if (want1) ++lit1_logged; else ++lit8_logged;
+                const auto &l = state.lights[first_enabled];
+                char msg[360];
                 snprintf(msg, sizeof msg,
-                         "DIAG LIT active=%u vc=%u ic=%u fnorm=%d fdiff=%d cv=%u src=%u/%u/%u/%u amb=%08x "
+                         "DIAG LIT active=%u idx=%d vc=%u ic=%u fnorm=%d fdiff=%d cv=%u src=%u/%u/%u/%u amb=%08x "
                          "md=(%.2f,%.2f,%.2f,%.2f) ma=(%.2f,%.2f,%.2f) me=(%.2f,%.2f,%.2f) "
-                         "l0=(t=%u en=%u d=%.2f,%.2f,%.2f r=%.1f att=%.3f,%.3f,%.3f) cull=%u",
-                         active, draw.vertex_count, count, f.normal, f.diffuse, state.render[141],
+                         "l=(t=%u d=%.2f,%.2f,%.2f a=%.2f,%.2f,%.2f r=%.1f att=%.3f,%.3f,%.3f) cull=%u",
+                         active, first_enabled, draw.vertex_count, count, f.normal, f.diffuse, state.render[141],
                          state.render[145], state.render[146], state.render[147], state.render[148],
                          state.render[139],
                          state.material.diffuse[0], state.material.diffuse[1], state.material.diffuse[2], state.material.diffuse[3],
                          state.material.ambient[0], state.material.ambient[1], state.material.ambient[2],
                          state.material.emissive[0], state.material.emissive[1], state.material.emissive[2],
-                         l0.type, l0.enabled, l0.diffuse[0], l0.diffuse[1], l0.diffuse[2],
-                         l0.range, l0.attenuation[0], l0.attenuation[1], l0.attenuation[2], state.render[22]);
+                         l.type, l.diffuse[0], l.diffuse[1], l.diffuse[2],
+                         l.ambient[0], l.ambient[1], l.ambient[2],
+                         l.range, l.attenuation[0], l.attenuation[1], l.attenuation[2], state.render[22]);
                 LogLine(msg);
             }
         }
@@ -2105,14 +2113,15 @@ class Vulkan final : public Gpu::Backend
         if (has_dot3)
         {
             static unsigned dot3_logged = 0;
-            if (dot3_logged < 12)
+            if (dot3_logged < 8)
             {
                 ++dot3_logged;
-                char msg[220];
+                char msg[260];
                 snprintf(msg, sizeof msg,
-                         "DIAG DOT3 vc=%u ic=%u prim=%u cull=%u z_en=%u z_wr=%u z_fn=%u pprog=%d vprog=%d fvf=%08x",
+                         "DIAG DOT3 vc=%u ic=%u prim=%u cull=%u z_en=%u z_wr=%u z_fn=%u bl=%u at=%u zb=%u pprog=%d vprog=%d fvf=%08x",
                          draw.vertex_count, count, draw.primitive, state.render[22],
                          state.render[7], state.render[14], state.render[23],
+                         state.render[27], state.render[15], state.render[47],
                          state.pixel_shader.tokens ? 1 : 0, programmable_vertex ? 1 : 0, draw.fvf);
                 LogLine(msg);
             }

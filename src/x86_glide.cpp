@@ -31,6 +31,16 @@
 namespace X86
 {
 const char *Application::GlideModule() { return "GLIDE2X.DLL"; }
+const char *Application::Glide3Module() { return "GLIDE3X.DLL"; }
+const char *Application::GlideMiniGlModule() { return "3DFXVGL.DLL"; }
+const char *Application::GlideMiniGlAliasModule() { return "3DFXGL.DLL"; }
+
+// Glide 3 exports alias to the matching Glide 2/shared Glide::Context ordinal
+// where signatures match.
+unsigned Application::Glide3Entry(const char *name) { return GlideEntry(name); }
+unsigned Application::Glide3ArgumentCount(const char *name) { return GlideArgumentCount(name); }
+const char *Application::Glide3ExportName(unsigned ordinal) { return GlideExportName(ordinal); }
+unsigned Application::Glide3Api(unsigned ordinal, const unsigned *a) { return GlideApi(ordinal, a); }
 
 unsigned Application::GlideEntry(const char *name)
 {
@@ -85,6 +95,24 @@ bool Application::GlideRegistryString(const char *value, char *out, unsigned cap
 bool Application::GlideAvailable()
 {
     return gpu_backend != nullptr && gpu_backend->Glide() && !getenv("NEO98_NO_GLIDE");
+}
+
+bool Application::GlideEnabled()
+{
+    if (!GlideAvailable()) return false;
+    char text[32];
+    if (GlideRegistryString("NEO98_GLIDE_ENABLE", text, sizeof text))
+        return atoi(text) != 0;
+    return true;
+}
+
+bool Application::GlideMiniGlEnabled()
+{
+    if (!OpenGLAvailable() || getenv("NEO98_NO_3DFXVGL")) return false;
+    char text[32];
+    if (GlideRegistryString("NEO98_3DFX_MINIGL", text, sizeof text))
+        return atoi(text) != 0;
+    return true;
 }
 
 // The calls that may wait, change the display mode or return on the FPU
@@ -281,14 +309,23 @@ namespace X86
 {
 struct Application::GlideState {};
 const char *Application::GlideModule() { return "GLIDE2X.DLL"; }
+const char *Application::Glide3Module() { return "GLIDE3X.DLL"; }
+const char *Application::GlideMiniGlModule() { return "3DFXVGL.DLL"; }
+const char *Application::GlideMiniGlAliasModule() { return "3DFXGL.DLL"; }
 unsigned Application::GlideEntry(const char *) { return ~0u; }
+unsigned Application::Glide3Entry(const char *) { return ~0u; }
 unsigned Application::GlideArgumentCount(const char *) { return ~0u; }
+unsigned Application::Glide3ArgumentCount(const char *) { return ~0u; }
 const char *Application::GlideExportName(unsigned) { return nullptr; }
+const char *Application::Glide3ExportName(unsigned) { return nullptr; }
 bool Application::GlideAvailable() { return false; }
+bool Application::GlideEnabled() { return false; }
+bool Application::GlideMiniGlEnabled() { return false; }
 bool Application::GlideFastEntry(unsigned) { return false; }
 void Application::GlideRelease() {}
 void Application::GlideStateSync() {}
 unsigned Application::GlideApi(unsigned, const unsigned *) { return 0; }
+unsigned Application::Glide3Api(unsigned, const unsigned *) { return 0; }
 bool Application::GlideRegistryString(const char *, char *, unsigned) { return false; }
 void Application::ApplyGlideRegistrySettings() {}
 const char *Application::GlidePageModule() { return "GLIDEPAG.DLL"; }

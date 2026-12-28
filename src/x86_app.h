@@ -1810,12 +1810,21 @@ private:
     friend class GlideHost;
     GlideState *glide = nullptr;
     static const char *GlideModule();
+    static const char *Glide3Module();
+    static const char *GlideMiniGlModule();
+    static const char *GlideMiniGlAliasModule();
     static unsigned GlideEntry(const char *name);
+    static unsigned Glide3Entry(const char *name);
     static unsigned GlideArgumentCount(const char *name);   // stack words, or ~0u
+    static unsigned Glide3ArgumentCount(const char *name);
     static const char *GlideExportName(unsigned ordinal);
+    static const char *Glide3ExportName(unsigned ordinal);
     static bool GlideAvailable();
+    bool GlideEnabled();
+    bool GlideMiniGlEnabled();
     static bool GlideFastEntry(unsigned ordinal);
     unsigned GlideApi(unsigned ordinal, const unsigned *args);
+    unsigned Glide3Api(unsigned ordinal, const unsigned *args);
     void GlideRelease();
     void GlideStateSync();   // before a saved state: src/x86_glide.cpp
     bool GlideRegistryString(const char *value, char *out, unsigned capacity);

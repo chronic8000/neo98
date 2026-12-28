@@ -52,7 +52,7 @@ constexpr unsigned PageEntryBase = 0x1000;
 
 // The controls of the pages.
 constexpr unsigned IdScale = 101, IdSmooth = 102, IdAniso = 103, IdLodBias = 104, IdProfile = 105, IdFpsOsd = 106;
-constexpr unsigned IdSplash = 107, IdReset = 108, IdDefaults = 109;
+constexpr unsigned IdSplash = 107, IdReset = 108, IdDefaults = 109, IdGlideEnable = 110, IdMiniGlEnable = 111;
 constexpr unsigned IdGamma = 201, IdBrightness = 202, IdContrast = 203, IdColorDefaults = 204;
 constexpr unsigned IdInfoText = 301;
 constexpr unsigned WmPaint = 0x000f, WmInitDialog = 0x0110, WmCommand = 0x0111, WmNotify = 0x004e;
@@ -100,7 +100,7 @@ std::vector<unsigned char> GlidePageTemplate()
     // WS_CHILD | WS_CAPTION | WS_DISABLED | DS_SETFONT, classic 3dfx Tools layout.
     t.Long(0x48c00040u);
     t.Long(0);
-    t.Word(19); // items
+    t.Word(21); // items
     t.Word(0); t.Word(0); t.Word(246); t.Word(216);
     t.Word(0); t.Word(0);
     t.Text("Neo98 3D");
@@ -118,11 +118,13 @@ std::vector<unsigned char> GlidePageTemplate()
     t.Item(0x0, 14, 88, 48, 8, 0xffff, Static, "&Profile:");
     t.Item(0x00210003u, 66, 86, 164, 80, IdProfile, Combo, "");
     t.Item(0x00010003u, 14, 106, 214, 10, IdFpsOsd, Button, "Show &FPS counter overlay");
-    t.Item(0x7, 7, 124, 232, 62, 0xffff, Button, "OpenGL / Glide");
+    t.Item(0x7, 7, 124, 232, 64, 0xffff, Button, "OpenGL / Glide (3dfx Voodoo)");
     t.Item(0x0, 14, 138, 48, 8, 0xffff, Static, "&Multiple:");
     t.Item(0x00210003u, 66, 136, 164, 120, IdScale, Combo, "");
-    t.Item(0x00010003u, 14, 156, 214, 10, IdSmooth, Button, "&Smooth edges (4x anti-aliasing)");
-    t.Item(0x00010003u, 14, 170, 214, 10, IdSplash, Button, "Show Glide s&plash screen");
+    t.Item(0x00010003u, 14, 155, 114, 10, IdSmooth, Button, "&Smooth edges (4x AA)");
+    t.Item(0x00010003u, 130, 155, 104, 10, IdSplash, Button, "Glide s&plash screen");
+    t.Item(0x00010003u, 14, 170, 114, 10, IdGlideEnable, Button, "Enable &Glide 2/3");
+    t.Item(0x00010003u, 130, 170, 104, 10, IdMiniGlEnable, Button, "Enable &3DFXVGL");
     t.Item(0x0, 7, 193, 96, 10, 0xffff, Static, "Changes apply on next launch.");
     t.Item(0x00010000u, 106, 191, 64, 14, IdReset, Button, "&Reset Previous");
     t.Item(0x00010000u, 175, 191, 64, 14, IdDefaults, Button, "Factory &Defaults");
@@ -421,6 +423,11 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             send(item(IdProfile), CbSetCurSel, setting("NEO98_D3D_PROFILE") > 0 ? 1u : 0u, 0);
             send(item(IdFpsOsd), BmSetCheck, setting("NEO98_FPS_OSD") > 0 ? 1 : 0, 0);
             send(item(IdSplash), BmSetCheck, setting("NEO98_GLIDE_SPLASH") > 0 ? 1 : 0, 0);
+            char reg_buf[32];
+            const int glide_en = GlideRegistryString("NEO98_GLIDE_ENABLE", reg_buf, sizeof reg_buf) ? atoi(reg_buf) : 1;
+            const int minigl_en = GlideRegistryString("NEO98_3DFX_MINIGL", reg_buf, sizeof reg_buf) ? atoi(reg_buf) : 1;
+            send(item(IdGlideEnable), BmSetCheck, glide_en != 0 ? 1 : 0, 0);
+            send(item(IdMiniGlEnable), BmSetCheck, minigl_en != 0 ? 1 : 0, 0);
         };
         auto load_color = [&]() {
             const int gam = setting("NEO98_GAMMA");
@@ -501,7 +508,7 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             }
             else if (kind == PageKindInfo)
             {
-                char info[512];
+                char info[640];
                 const int aniso = setting("NEO98_ANISOTROPY");
                 const int lod = setting("NEO98_LOD_BIAS");
                 const int gam = setting("NEO98_GAMMA");
@@ -514,13 +521,16 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                          "Supported 3D APIs:\r\n"
                          "  - DirectDraw & Direct3D 5 / 6 / 7 / 8 / 9\r\n"
                          "  - OpenGL (NEO98GL32.DLL)\r\n"
-                         "  - 3dfx Glide 2.x (GLIDE2X.DLL)",
+                         "  - 3dfx MiniGL (3DFXVGL.DLL): %s\r\n"
+                         "  - 3dfx Glide 2/3 (GLIDE2X/3X.DLL): %s",
                          gpu_backend ? gpu_backend->Name() : "Software / None",
                          gpu_backend ? gpu_backend->MaxPointSize() : 1.0f,
                          aniso > 1 ? (aniso == 16 ? "16x" : aniso == 8 ? "8x" : aniso == 4 ? "4x" : "2x") : "Auto",
                          float(lod) / 10.0f,
                          ff ? "Fixed-function (GF2 MX)" : "PS 1.4 / VS 1.1",
-                         float(gam > 0 ? gam : 100) / 100.0f);
+                         float(gam > 0 ? gam : 100) / 100.0f,
+                         GlideMiniGlEnabled() ? "Enabled" : "Disabled",
+                         GlideEnabled() ? "Enabled" : "Disabled");
                 PutString(text, info);
                 const unsigned st_args[] = {item(IdInfoText), text};
                 Api("SetWindowTextA", st_args);
@@ -546,6 +556,8 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                 send(item(IdProfile), CbSetCurSel, 0, 0);
                 send(item(IdFpsOsd), BmSetCheck, 0, 0);
                 send(item(IdSplash), BmSetCheck, 0, 0);
+                send(item(IdGlideEnable), BmSetCheck, 1, 0);
+                send(item(IdMiniGlEnable), BmSetCheck, 1, 0);
                 send(Api("GetParent", parent_args), PsmChanged, window, 0);
                 return 0;
             }
@@ -559,7 +571,8 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             }
             const bool combo_changed = (id == IdScale || id == IdAniso || id == IdLodBias || id == IdProfile ||
                                         id == IdGamma || id == IdBrightness || id == IdContrast) && code == 1;
-            const bool check_changed = (id == IdSmooth || id == IdFpsOsd || id == IdSplash) && code == 0;
+            const bool check_changed = (id == IdSmooth || id == IdFpsOsd || id == IdSplash ||
+                                        id == IdGlideEnable || id == IdMiniGlEnable) && code == 0;
             if (combo_changed || check_changed)
                 send(Api("GetParent", parent_args), PsmChanged, window, 0);
             return 0;
@@ -599,6 +612,8 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                         stored = write_key_int(key, "NEO98_D3D_PROFILE", pi > 0 ? 1 : 0) && stored;
                         stored = write_key_int(key, "NEO98_FPS_OSD", send(item(IdFpsOsd), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
                         stored = write_key_int(key, "NEO98_GLIDE_SPLASH", send(item(IdSplash), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
+                        stored = write_key_int(key, "NEO98_GLIDE_ENABLE", send(item(IdGlideEnable), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
+                        stored = write_key_int(key, "NEO98_3DFX_MINIGL", send(item(IdMiniGlEnable), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
                         if (gpu_backend)
                         {
                             gpu_backend->SetSamplerOverrides(unsigned(aniso_val), float(lod_val) / 10.0f);
