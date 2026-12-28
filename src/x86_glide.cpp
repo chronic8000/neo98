@@ -111,7 +111,7 @@ struct Application::GlideState
     bool screen = false;
     // GLIDEPAG.DLL: the method tables, the class factory and the page's
     // dialog template in guest memory (src/x86_glide_page.inc).
-    unsigned page_tables = 0, page_factory = 0, page_template = 0;
+    unsigned page_tables = 0, page_factory = 0, page_template = 0, color_template = 0, info_template = 0;
 };
 
 class GlideHost final : public Glide::Host
