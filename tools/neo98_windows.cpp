@@ -1328,10 +1328,9 @@ int main(int argc, char **argv)
                 present_mode = 3;
             }
 #ifdef NEO98_WITH_VULKAN
-            // Only log non-normal (mode 0/3/4/5) transitions or canvas/window size changes — never per-flip swap pointers.
-            if (present_mode != last_mode || width != last_cw || height != last_ch ||
-                out_w != last_ow || out_h != last_oh ||
-                (present_mode >= 4 && scanout_bits != last_scanout))
+            // Only log error/fallback display states (mode 4/5) to keep vulkan.log quiet during normal runs.
+            if (present_mode >= 4 && (present_mode != last_mode || width != last_cw || height != last_ch ||
+                                      out_w != last_ow || out_h != last_oh))
             {
                 char msg[192];
                 snprintf(msg, sizeof msg, "DISPLAY mode=%d canvas=%dx%d win=%dx%d scanout=%p pixels=%p vk=%d paused=%d",

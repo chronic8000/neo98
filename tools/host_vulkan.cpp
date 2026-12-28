@@ -1177,19 +1177,6 @@ class Vulkan final : public Gpu::Backend
                 u.bumps[i][j] = Fixed::Float(s[7 + j]);
             u.luminance[i][0] = Fixed::Float(s[22]);
             u.luminance[i][1] = Fixed::Float(s[23]);
-            static int bump_logs = 0;
-            if ((color.op == 22 || color.op == 23) && bump_logs < 8)
-            {
-                char msg[220];
-                snprintf(msg, sizeof msg,
-                         "BUMP st=%u op=%u tex=%d w=%d h=%d bump=%d lum=%d next_op=%u next_kind=%u mat=(%.2f,%.2f,%.2f,%.2f) l=(%.2f,%.2f)",
-                         i, color.op, textured[i] ? 1 : 0, bound[i].width, bound[i].height, bound[i].bump ? 1 : 0,
-                         bound[i].bump_luminance ? 1 : 0, i + 1 < 8 ? state.stage[i + 1][1] : 0,
-                         i + 1 < 8 && textured[i + 1] ? (bound[i + 1].faces ? 2 : 1) : 0,
-                         u.bumps[i][0], u.bumps[i][1], u.bumps[i][2], u.bumps[i][3], u.luminance[i][0], u.luminance[i][1]);
-                LogLine(msg);
-                ++bump_logs;
-            }
         }
         u.factor = Fixed::Color(state.render[60]);
         u.fog_color = Fixed::Color(state.render[34]);
