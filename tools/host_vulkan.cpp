@@ -95,6 +95,10 @@ class Vulkan final : public Gpu::Backend
     Image color, depth_image, cpu_image;
     Buffer pixels, depth_pixels, cpu_pixels;
     int cpu_width = 0, cpu_height = 0;
+    unsigned override_aniso = 0;
+    float override_lod_bias = 0.0f;
+    float color_gamma = 1.0f, color_brightness = 0.0f, color_contrast = 1.0f;
+    bool fixed_function_only = false;
     struct CachedColor
     {
         Image image;
@@ -977,13 +981,15 @@ class Vulkan final : public Gpu::Backend
             const char *e = getenv("NEO98_ANISOTROPY");
             return e && *e ? unsigned(std::clamp(atoi(e), 0, 16)) : 0u;
         }();
-        info.mipLodBias = std::clamp(Fixed::Float(key[7]) + env_lod_bias, -properties.limits.maxSamplerLodBias,
+        const float active_lod = override_lod_bias != 0.0f ? override_lod_bias : env_lod_bias;
+        const unsigned active_aniso = override_aniso > 1 ? override_aniso : env_aniso;
+        info.mipLodBias = std::clamp(Fixed::Float(key[7]) + active_lod, -properties.limits.maxSamplerLodBias,
                                      properties.limits.maxSamplerLodBias);
         info.minLod = std::min(float(key[8]), info.maxLod);
-        const bool force_aniso = env_aniso > 1;
+        const bool force_aniso = active_aniso > 1;
         info.anisotropyEnable = features.samplerAnisotropy && (force_aniso || key[3] == 3 || key[2] == 5);
         info.maxAnisotropy = std::clamp(
-            float(force_aniso ? std::max(env_aniso, key[5]) : (key[5] ? key[5] : 1)),
+            float(force_aniso ? std::max(active_aniso, key[5]) : (key[5] ? key[5] : 1)),
             1.0f, properties.limits.maxSamplerAnisotropy);
         VkSampler result = VK_NULL_HANDLE;
         if (!Good(vkCreateSampler(device, &info, nullptr, &result), "sampler"))
@@ -1648,15 +1654,43 @@ class Vulkan final : public Gpu::Backend
     bool DriverModel9() const override { return DriverModel8() && !getenv("NEO98_D3D_DX8_DRIVER"); }
     bool PixelShaders() const override
     {
-        return !getenv("NEO98_D3D_NO_PIXEL_SHADERS") && Program::Available();
+        return !fixed_function_only && !getenv("NEO98_D3D_NO_PIXEL_SHADERS") && Program::Available();
     }
     bool VertexShaders() const override
     {
-        return !getenv("NEO98_D3D_NO_VERTEX_SHADERS") && Program::Available();
+        return !fixed_function_only && !getenv("NEO98_D3D_NO_VERTEX_SHADERS") && Program::Available();
     }
     float MaxPointSize() const override
     {
         return features.largePoints ? std::clamp(properties.limits.pointSizeRange[1], 1.0f, 64.0f) : 1.0f;
+    }
+    void SetSamplerOverrides(unsigned anisotropy, float lod_bias) override
+    {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
+        const unsigned clamped_aniso = std::min(anisotropy, 16u);
+        if (clamped_aniso == override_aniso && lod_bias == override_lod_bias)
+            return;
+        override_aniso = clamped_aniso;
+        override_lod_bias = lod_bias;
+        if (device)
+        {
+            Wait();
+            for (auto &s : samplers)
+                vkDestroySampler(device, s.second, nullptr);
+            samplers.clear();
+        }
+    }
+    void SetColorAdjustment(float gamma, float brightness, float contrast) override
+    {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
+        color_gamma = std::clamp(gamma, 0.5f, 2.5f);
+        color_brightness = std::clamp(brightness, -0.5f, 0.5f);
+        color_contrast = std::clamp(contrast, 0.5f, 2.0f);
+    }
+    void SetShaderProfile(bool ff_only) override
+    {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
+        fixed_function_only = ff_only;
     }
     bool Glide() const override { return !getenv("NEO98_NO_GLIDE"); }
     bool Begin(const Gpu::Surface &surface, const Gpu::Surface *z) override
@@ -2371,8 +2405,10 @@ class Vulkan final : public Gpu::Backend
         const auto &s = cached ? spare.surface : target;
         auto &image = cached ? spare.image : color;
         Barrier(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
-        unsigned maximum[] = {255, 255, 255, 0, unsigned(canvas_width ? canvas_width : s.width),
-                              unsigned(canvas_height ? canvas_height : s.height), 0, 0};
+        unsigned maximum[12] = {255, 255, 255, 0, unsigned(canvas_width ? canvas_width : s.width),
+                                unsigned(canvas_height ? canvas_height : s.height), 0, 0, 0, 0, 0, 0};
+        const float color_adj[4] = {color_gamma, color_brightness, color_contrast, 0.0f};
+        memcpy(maximum + 8, color_adj, sizeof color_adj);
         if (s.bit_count == 16) maximum[0] = maximum[1] = maximum[2] = 31;
         record(image.view, maximum);
         Barrier(image, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
@@ -2469,7 +2505,9 @@ class Vulkan final : public Gpu::Backend
                                VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         Barrier(cpu_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_IMAGE_ASPECT_COLOR_BIT);
-        unsigned maximum[] = {255, 255, 255, 0, unsigned(src_w), unsigned(src_h), 0, 0};
+        unsigned maximum[12] = {255, 255, 255, 0, unsigned(src_w), unsigned(src_h), 0, 0, 0, 0, 0, 0};
+        const float color_adj[4] = {color_gamma, color_brightness, color_contrast, 0.0f};
+        memcpy(maximum + 8, color_adj, sizeof color_adj);
         desktop->Record(command, cpu_image.view, src_w, src_h, maximum);
         return FinishCommand(desktop->Available(), desktop->Finished()) && desktop->Present();
     }

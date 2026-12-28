@@ -137,7 +137,7 @@ class Painter
         VkDescriptorSetLayoutCreateInfo dl{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
         dl.bindingCount = 1; dl.pBindings = &binding;
         if (!Good(vkCreateDescriptorSetLayout(device, &dl, nullptr, &descriptors), "descriptor layout")) return false;
-        VkPushConstantRange constants{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32};
+        VkPushConstantRange constants{VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48};
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1; pl.pSetLayouts = &descriptors; pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &constants;
         if (!Good(vkCreatePipelineLayout(device, &pl, nullptr, &layout), "pipeline layout")) return false;
@@ -169,7 +169,7 @@ class Painter
         vkCmdSetViewport(command, 0, 1, &viewport); vkCmdSetScissor(command, 0, 1, &scissor);
         vkCmdBindPipeline(command, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline);
         vkCmdBindDescriptorSets(command, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 0, 1, &set, 0, nullptr);
-        vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 32, maximum);
+        vkCmdPushConstants(command, layout, VK_SHADER_STAGE_FRAGMENT_BIT, 0, 48, maximum);
         vkCmdDraw(command, 3, 1, 0, 0);
         vkCmdEndRenderPass(command);
     }

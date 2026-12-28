@@ -583,11 +583,18 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                         const int ai = int(send(item(IdAniso), CbGetCurSel, 0, 0));
                         const int li = int(send(item(IdLodBias), CbGetCurSel, 0, 0));
                         const int pi = int(send(item(IdProfile), CbGetCurSel, 0, 0));
-                        stored = write_key_int(key, "NEO98_ANISOTROPY", AnisoValues[ai >= 0 && ai < 5 ? ai : 0]) && stored;
-                        stored = write_key_int(key, "NEO98_LOD_BIAS", LodBiasValues[li >= 0 && li < 5 ? li : 2]) && stored;
+                        const int aniso_val = AnisoValues[ai >= 0 && ai < 5 ? ai : 0];
+                        const int lod_val = LodBiasValues[li >= 0 && li < 5 ? li : 2];
+                        stored = write_key_int(key, "NEO98_ANISOTROPY", aniso_val) && stored;
+                        stored = write_key_int(key, "NEO98_LOD_BIAS", lod_val) && stored;
                         stored = write_key_int(key, "NEO98_D3D_PROFILE", pi > 0 ? 1 : 0) && stored;
                         stored = write_key_int(key, "NEO98_FPS_OSD", send(item(IdFpsOsd), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
                         stored = write_key_int(key, "NEO98_GLIDE_SPLASH", send(item(IdSplash), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
+                        if (gpu_backend)
+                        {
+                            gpu_backend->SetSamplerOverrides(unsigned(aniso_val), float(lod_val) / 10.0f);
+                            gpu_backend->SetShaderProfile(pi > 0);
+                        }
                         const unsigned close[] = {key};
                         Api("RegCloseKey", close);
                     }
@@ -603,9 +610,14 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                     const int gi = int(send(item(IdGamma), CbGetCurSel, 0, 0));
                     const int bi = int(send(item(IdBrightness), CbGetCurSel, 0, 0));
                     const int ci = int(send(item(IdContrast), CbGetCurSel, 0, 0));
-                    stored = write_key_int(key, "NEO98_GAMMA", GammaValues[gi >= 0 && gi < 6 ? gi : 2]);
-                    stored = write_key_int(key, "NEO98_BRIGHTNESS", BrightnessValues[bi >= 0 && bi < 5 ? bi : 2]) && stored;
-                    stored = write_key_int(key, "NEO98_CONTRAST", ContrastValues[ci >= 0 && ci < 5 ? ci : 2]) && stored;
+                    const int g_val = GammaValues[gi >= 0 && gi < 6 ? gi : 2];
+                    const int b_val = BrightnessValues[bi >= 0 && bi < 5 ? bi : 2];
+                    const int c_val = ContrastValues[ci >= 0 && ci < 5 ? ci : 2];
+                    stored = write_key_int(key, "NEO98_GAMMA", g_val);
+                    stored = write_key_int(key, "NEO98_BRIGHTNESS", b_val) && stored;
+                    stored = write_key_int(key, "NEO98_CONTRAST", c_val) && stored;
+                    if (gpu_backend)
+                        gpu_backend->SetColorAdjustment(float(g_val) / 100.0f, float(b_val) / 100.0f, float(c_val) / 100.0f);
                     const unsigned close[] = {key};
                     Api("RegCloseKey", close);
                 }

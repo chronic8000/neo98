@@ -351,6 +351,10 @@ class Backend
     virtual bool VertexShaders() const = 0;
     // Maximum point size (pixels) reported in D3DCAPS8/9::MaxPointSize.
     virtual float MaxPointSize() const { return 1.0f; }
+    // Live overrides driven by the Win98 Display Properties 3D tab.
+    virtual void SetSamplerOverrides(unsigned /*anisotropy*/, float /*lod_bias*/) {}
+    virtual void SetColorAdjustment(float /*gamma*/, float /*brightness*/, float /*contrast*/) {}
+    virtual void SetShaderProfile(bool /*fixed_function_only*/) {}
     // One batch on one render target, with or without a depth surface. Begin
     // brings the guest's bytes of the target in; End closes the logical batch.
     // Backends may retain GPU work across batches until Sync makes it visible

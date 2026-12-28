@@ -1,6 +1,6 @@
 #version 450
 layout(set=0,binding=0) uniform sampler2D picture;
-layout(push_constant) uniform Format { uvec4 maximum; uvec4 canvas; } format;
+layout(push_constant) uniform Format { uvec4 maximum; uvec4 canvas; vec4 color_adj; } format;
 layout(location=0) in vec2 uv;
 layout(location=0) out vec4 color;
 void main()
@@ -14,5 +14,13 @@ void main()
     uvec3 bytes = uvec3(round(texelFetch(picture, source, 0).rgb * 255.0));
     uvec3 packed = (bytes * format.maximum.rgb + 127u) / 255u;
     uvec3 expanded = (packed * 255u + format.maximum.rgb / 2u) / format.maximum.rgb;
-    color = vec4(vec3(expanded) / 255.0, 1.0);
+    vec3 rgb = vec3(expanded) / 255.0;
+    float gamma = format.color_adj.x;
+    float brightness = format.color_adj.y;
+    float contrast = format.color_adj.z;
+    if (gamma > 0.0 && (abs(gamma - 1.0) > 0.001 || abs(brightness) > 0.001 || abs(contrast - 1.0) > 0.001)) {
+        rgb = (rgb - 0.5) * contrast + 0.5 + brightness;
+        rgb = pow(clamp(rgb, 0.0, 1.0), vec3(1.0 / gamma));
+    }
+    color = vec4(clamp(rgb, 0.0, 1.0), 1.0);
 }
