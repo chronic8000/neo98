@@ -2437,6 +2437,7 @@ unsigned Application::HalSetMode(unsigned data)
 // question unanswered, and the runtime does without.
 unsigned Application::HalDriverInfo2(unsigned out, unsigned expected)
 {
+    ApplyGlideRegistrySettings();
     namespace I = H::DriverInfo2;
     namespace C = H::Caps8;
     const unsigned type = Read32(out + I::Type);
@@ -3095,6 +3096,7 @@ Application::HalContext *Application::HalContextOf(unsigned handle)
 
 unsigned Application::HalContextCreate(unsigned data)
 {
+    ApplyGlideRegistrySettings();
     unsigned slot = 0;
     for (; slot < DirectDrawHal::ContextCapacity; ++slot)
         if (!ddhal->contexts[slot].used) break;

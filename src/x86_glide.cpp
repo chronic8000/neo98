@@ -226,30 +226,35 @@ void Application::GlideRelease()
     glide = nullptr;
 }
 
+void Application::ApplyGlideRegistrySettings()
+{
+    if (!gpu_backend) return;
+    if (!glide) glide = new GlideState;
+    if (glide->settings_loaded) return;
+    glide->settings_loaded = true;
+    auto read_int = [&](const char *name, int fallback) {
+        char buf[32];
+        return GlideRegistryString(name, buf, sizeof buf) ? atoi(buf) : fallback;
+    };
+    const int aniso = read_int("NEO98_ANISOTROPY", 0);
+    const int lod = read_int("NEO98_LOD_BIAS", 0);
+    const int prof = read_int("NEO98_D3D_PROFILE", 0);
+    const int osd = read_int("NEO98_FPS_OSD", 0);
+    const int gam = read_int("NEO98_GAMMA", 100);
+    const int bri = read_int("NEO98_BRIGHTNESS", 0);
+    const int con = read_int("NEO98_CONTRAST", 100);
+    gpu_backend->SetSamplerOverrides(unsigned(aniso < 0 ? 0 : aniso), float(lod) / 10.0f);
+    gpu_backend->SetShaderProfile(prof > 0);
+    gpu_backend->SetFpsOsd(osd > 0);
+    gpu_backend->SetColorAdjustment(float(gam > 0 ? gam : 100) / 100.0f, float(bri) / 100.0f,
+                                    float(con > 0 ? con : 100) / 100.0f);
+}
+
 unsigned Application::GlideApi(unsigned ordinal, const unsigned *a)
 {
     if (!GlideAvailable()) return 0;
     if (!glide) glide = new GlideState;
-    if (!glide->settings_loaded && gpu_backend)
-    {
-        glide->settings_loaded = true;
-        auto read_int = [&](const char *name, int fallback) {
-            char buf[32];
-            return GlideRegistryString(name, buf, sizeof buf) ? atoi(buf) : fallback;
-        };
-        const int aniso = read_int("NEO98_ANISOTROPY", 0);
-        const int lod = read_int("NEO98_LOD_BIAS", 0);
-        const int prof = read_int("NEO98_D3D_PROFILE", 0);
-        const int osd = read_int("NEO98_FPS_OSD", 0);
-        const int gam = read_int("NEO98_GAMMA", 100);
-        const int bri = read_int("NEO98_BRIGHTNESS", 0);
-        const int con = read_int("NEO98_CONTRAST", 100);
-        gpu_backend->SetSamplerOverrides(unsigned(aniso < 0 ? 0 : aniso), float(lod) / 10.0f);
-        gpu_backend->SetShaderProfile(prof > 0);
-        gpu_backend->SetFpsOsd(osd > 0);
-        gpu_backend->SetColorAdjustment(float(gam > 0 ? gam : 100) / 100.0f, float(bri) / 100.0f,
-                                        float(con > 0 ? con : 100) / 100.0f);
-    }
+    ApplyGlideRegistrySettings();
     if (ordinal >= 0x1000) return GlidePageApi(ordinal, a);
     // The owner keeps the driver's textures apart from the Direct3D surfaces
     // and the OpenGL objects of the same process in the backend's caches.
@@ -285,6 +290,7 @@ void Application::GlideRelease() {}
 void Application::GlideStateSync() {}
 unsigned Application::GlideApi(unsigned, const unsigned *) { return 0; }
 bool Application::GlideRegistryString(const char *, char *, unsigned) { return false; }
+void Application::ApplyGlideRegistrySettings() {}
 const char *Application::GlidePageModule() { return "GLIDEPAG.DLL"; }
 unsigned Application::GlidePageEntry(const char *) { return ~0u; }
 unsigned Application::GlidePageArgumentCount(const char *) { return ~0u; }
