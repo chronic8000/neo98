@@ -4,6 +4,9 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 
 // Optional inclusive wall times. Nested stages overlap; do not add them.
 namespace RenderProfile
@@ -23,16 +26,46 @@ struct Totals
     ~Totals() { Report(); }
     void Report() const
     {
+        if (!Enabled()) return;
         static const char *names[] = {"gl_call", "gl_draw", "gl_queue", "gl_flush", "gpu_draw",
             "gpu_bindings", "gpu_textures", "gpu_readback", "gpu_wait", "gl_present",
             "native_ldt", "native_registers", "native_resume", "user_geometry", "user_visible",
             "user_frame", "user_render", "user_begin_paint", "user_drawing"};
+        FILE *log = nullptr;
+#ifdef _WIN32
+        const char *local = std::getenv("LOCALAPPDATA");
+        const auto dir = local && *local
+            ? std::filesystem::path(local) / "Neo98" / "Logs"
+            : std::filesystem::path("build") / "Logs";
+        std::error_code ec;
+        std::filesystem::create_directories(dir, ec);
+        log = std::fopen((dir / "render_profile.log").string().c_str(), "a");
+        if (log)
+            std::fprintf(log, "--- RENDER PROFILE SESSION END ---\n");
+#endif
         for (unsigned i = 0; i < Count; ++i)
-            if (calls[i]) std::fprintf(stderr, "RENDER PROFILE stage=%s calls=%llu samples=%llu estimated_ms=%.3f\n",
-                names[i], calls[i].load(), samples[i].load(), ns[i].load() / 1000000.0);
+            if (calls[i])
+            {
+                std::fprintf(stderr, "RENDER PROFILE stage=%s calls=%llu samples=%llu estimated_ms=%.3f\n",
+                    names[i], calls[i].load(), samples[i].load(), ns[i].load() / 1000000.0);
+                if (log)
+                    std::fprintf(log, "RENDER PROFILE stage=%s calls=%llu samples=%llu estimated_ms=%.3f\n",
+                        names[i], calls[i].load(), samples[i].load(), ns[i].load() / 1000000.0);
+            }
         for (unsigned i = 0; i < 1024; ++i)
-            if (slot_calls[i]) std::fprintf(stderr, "GL PROFILE slot=%u calls=%llu estimated_ms=%.3f\n",
-                i, slot_calls[i].load(), slot_ns[i].load() / 1000000.0);
+            if (slot_calls[i])
+            {
+                std::fprintf(stderr, "GL PROFILE slot=%u calls=%llu estimated_ms=%.3f\n",
+                    i, slot_calls[i].load(), slot_ns[i].load() / 1000000.0);
+                if (log)
+                    std::fprintf(log, "GL PROFILE slot=%u calls=%llu estimated_ms=%.3f\n",
+                        i, slot_calls[i].load(), slot_ns[i].load() / 1000000.0);
+            }
+        if (log)
+        {
+            std::fflush(log);
+            std::fclose(log);
+        }
     }
 };
 inline Totals &Counters() { static Totals totals; return totals; }

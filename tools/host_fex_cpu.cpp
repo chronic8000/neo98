@@ -28,6 +28,9 @@
 #include <mutex>
 #include <unordered_map>
 #include <cstdio>
+#ifdef _WIN32
+#include <filesystem>
+#endif
 #include <cstring>
 #ifdef _WIN32
 #include "../src/win32/neo98_win32.h"
@@ -129,22 +132,60 @@ bool Feature(const char *name)
 #ifdef _WIN32
     if (!name)
         return false;
+    static const struct ArmIdRegs
+    {
+        uint64_t isar0 = 0;
+        uint64_t isar1 = 0;
+        bool has_isar0 = false;
+        bool has_isar1 = false;
+        ArmIdRegs()
+        {
+            DWORD size = sizeof(uint64_t);
+            has_isar0 = RegGetValueA(HKEY_LOCAL_MACHINE,
+                                     "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "CP 4030",
+                                     RRF_RT_REG_QWORD, nullptr, &isar0, &size) == ERROR_SUCCESS;
+            size = sizeof(uint64_t);
+            has_isar1 = RegGetValueA(HKEY_LOCAL_MACHINE,
+                                     "HARDWARE\\DESCRIPTION\\System\\CentralProcessor\\0", "CP 4031",
+                                     RRF_RT_REG_QWORD, nullptr, &isar1, &size) == ERROR_SUCCESS;
+        }
+    } regs;
+    auto nibble = [](uint64_t value, unsigned shift) -> unsigned { return unsigned((value >> shift) & 0xfu); };
     if (!strcmp(name, "hw.optional.armv8_crc32"))
-        return IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE) != 0;
+        return IsProcessorFeaturePresent(PF_ARM_V8_CRC32_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar0 && nibble(regs.isar0, 16) >= 1);
     if (!strcmp(name, "hw.optional.arm.FEAT_LSE"))
-        return IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE) != 0;
+        return IsProcessorFeaturePresent(PF_ARM_V81_ATOMIC_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar0 && nibble(regs.isar0, 20) >= 2);
     if (!strcmp(name, "hw.optional.arm.FEAT_LRCPC"))
-        return IsProcessorFeaturePresent(PF_ARM_V83_LRCPC_INSTRUCTIONS_AVAILABLE) != 0;
-    if (!strcmp(name, "hw.optional.arm.FEAT_AES") ||
-        !strcmp(name, "hw.optional.arm.FEAT_SHA256") ||
-        !strcmp(name, "hw.optional.arm.FEAT_PMULL"))
-        return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) != 0;
+        return IsProcessorFeaturePresent(PF_ARM_V83_LRCPC_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar1 && nibble(regs.isar1, 20) >= 1);
+    if (!strcmp(name, "hw.optional.arm.FEAT_LRCPC2"))
+        return regs.has_isar1 && nibble(regs.isar1, 20) >= 2;
+    if (!strcmp(name, "hw.optional.arm.FEAT_AES"))
+        return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar0 && nibble(regs.isar0, 4) >= 1);
+    if (!strcmp(name, "hw.optional.arm.FEAT_PMULL"))
+        return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar0 && nibble(regs.isar0, 4) >= 2);
+    if (!strcmp(name, "hw.optional.arm.FEAT_SHA256"))
+        return IsProcessorFeaturePresent(PF_ARM_V8_CRYPTO_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar0 && nibble(regs.isar0, 12) >= 1);
+    if (!strcmp(name, "hw.optional.arm.FEAT_FlagM"))
+        return regs.has_isar0 && nibble(regs.isar0, 52) >= 1;
+    if (!strcmp(name, "hw.optional.arm.FEAT_FlagM2"))
+        return regs.has_isar0 && nibble(regs.isar0, 52) >= 2;
     if (!strcmp(name, "hw.optional.arm.FEAT_DotProd"))
-        return IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE) != 0;
+        return IsProcessorFeaturePresent(PF_ARM_V82_DP_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar0 && nibble(regs.isar0, 44) >= 1);
+    if (!strcmp(name, "hw.optional.arm.FEAT_FCMA"))
+        return regs.has_isar1 && nibble(regs.isar1, 16) >= 1;
+    if (!strcmp(name, "hw.optional.arm.FEAT_FRINTTS"))
+        return regs.has_isar1 && nibble(regs.isar1, 32) >= 1;
     if (!strcmp(name, "hw.optional.arm.FEAT_I8MM"))
-        return IsProcessorFeaturePresent(PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE) != 0;
-    // Unknown/unexposed features (e.g. CSSC, AFP, RPRES, FlagM/FlagM2, FRINTTS,
-    // LRCPC2, FCMA) default to false so FEX never emits unsupported instructions.
+        return IsProcessorFeaturePresent(PF_ARM_V82_I8MM_INSTRUCTIONS_AVAILABLE) != 0 ||
+               (regs.has_isar1 && nibble(regs.isar1, 52) >= 1);
+    // CSSC, AFP, RPRES are reported in other ID registers and remain false.
     return false;
 #else
     int value = 0;
@@ -1934,6 +1975,28 @@ class FexCpu final : public Cpu
                     emulations - stat_emulations, write_faults - stat_write_faults, (now - stat_last_ns) / 1e6,
                     static_cast<void *>(this), memory_faults - stat_faults,
                     jit_exits - stat_jit_exits, budget_exits - stat_budget_exits);
+#ifdef _WIN32
+        static FILE *stats_log = []() -> FILE * {
+            const char *local = getenv("LOCALAPPDATA");
+            const auto dir = local && *local
+                ? std::filesystem::path(local) / "Neo98" / "Logs"
+                : std::filesystem::path("build") / "Logs";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            return fopen((dir / "fex_stats.log").string().c_str(), "a");
+        }();
+        if (stats_log)
+        {
+            fprintf(stats_log, "FEXSTATS t=%.1f compiles=%llu jit_ms=%.1f clears=%llu invalidations=%llu kib=%llu smc_drops=%llu emulations=%llu write_faults=%llu span_ms=%.1f cpu=%p faults=%llu exits=%llu budget_exits=%llu\n",
+                        now / 1e9, (unsigned long long)(f.Compiles - stat_compiles), (f.CompileNs - stat_compile_ns) / 1e6,
+                        (unsigned long long)(f.Clears - stat_clears), stat_invalidations - stat_seen_invalidations,
+                        (stat_invalidated - stat_seen_invalidated) >> 10, (unsigned long long)(smc_drops - stat_drops),
+                        emulations - stat_emulations, write_faults - stat_write_faults, (now - stat_last_ns) / 1e6,
+                        static_cast<void *>(this), memory_faults - stat_faults,
+                        jit_exits - stat_jit_exits, budget_exits - stat_budget_exits);
+            fflush(stats_log);
+        }
+#endif
         stat_last_ns = now;
         stat_compiles = f.Compiles;
         stat_compile_ns = f.CompileNs;

@@ -99,11 +99,13 @@ struct Prepared
 {
     float worldview[Gpu::State::WorldMatrices][16] = {}, normals[Gpu::State::WorldMatrices][16] = {};
     bool matrix_ready[Gpu::State::WorldMatrices] = {};
+    bool normals_ready[Gpu::State::WorldMatrices] = {};
     Vec light_position[Gpu::State::Lights], light_direction[Gpu::State::Lights];
     unsigned light_indices[Gpu::State::Lights] = {}, light_count = 0;
     void Reset(const Gpu::State &s)
     {
         memset(matrix_ready, 0, sizeof matrix_ready);
+        memset(normals_ready, 0, sizeof normals_ready);
         light_count = 0;
         if (s.render[137])
         {
@@ -122,11 +124,15 @@ struct Prepared
     }
     void EnsureMatrix(const Gpu::State &s, unsigned i, bool need_normals) const
     {
-        if (matrix_ready[i])
+        if (matrix_ready[i] && (!need_normals || normals_ready[i]))
             return;
         auto *self = const_cast<Prepared *>(this);
-        Multiply(s.world[i], s.view, self->worldview[i]);
-        if (need_normals)
+        if (!matrix_ready[i])
+        {
+            Multiply(s.world[i], s.view, self->worldview[i]);
+            self->matrix_ready[i] = true;
+        }
+        if (need_normals && !normals_ready[i])
         {
             for (unsigned axis = 0; axis < 3; ++axis)
             {
@@ -136,8 +142,8 @@ struct Prepared
                 for (unsigned j = 0; j < 3; ++j)
                     self->normals[i][axis * 4 + j] = n[j];
             }
+            self->normals_ready[i] = true;
         }
-        self->matrix_ready[i] = true;
     }
     Prepared() = default;
     explicit Prepared(const Gpu::State &s) { Reset(s); }

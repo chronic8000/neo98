@@ -710,11 +710,72 @@ void RememberMedia(int argc, char **argv, LiveMedia &media)
     }
 }
 
+#ifdef _WIN32
+static LONG WINAPI LogUnhandledException(EXCEPTION_POINTERS *pointers)
+{
+    const EXCEPTION_RECORD *rec = pointers->ExceptionRecord;
+    const CONTEXT *ctx = pointers->ContextRecord;
+    char dir[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", dir, MAX_PATH);
+    char path[MAX_PATH] = {};
+    if (n > 0 && n < MAX_PATH - 40)
+    {
+        snprintf(path, sizeof path, "%s\\Neo98", dir);
+        CreateDirectoryA(path, nullptr);
+        snprintf(path, sizeof path, "%s\\Neo98\\Logs", dir);
+        CreateDirectoryA(path, nullptr);
+        snprintf(path, sizeof path, "%s\\Neo98\\Logs\\crash.log", dir);
+    }
+    else
+    {
+        CreateDirectoryA("build\\Logs", nullptr);
+        snprintf(path, sizeof path, "build\\Logs\\crash.log");
+    }
+    char mod_name[MAX_PATH] = "unknown";
+    uintptr_t mod_offset = reinterpret_cast<uintptr_t>(rec->ExceptionAddress);
+    HMODULE mod = nullptr;
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                           reinterpret_cast<LPCSTR>(rec->ExceptionAddress), &mod) &&
+        mod)
+    {
+        GetModuleFileNameA(mod, mod_name, MAX_PATH);
+        mod_offset -= reinterpret_cast<uintptr_t>(mod);
+    }
+    const ULONG_PTR access_type = rec->NumberParameters > 0 ? rec->ExceptionInformation[0] : 0;
+    const uintptr_t addr = rec->NumberParameters > 1 ? static_cast<uintptr_t>(rec->ExceptionInformation[1]) : 0;
+    const char *op = access_type == 1 ? "write" : access_type == 8 ? "exec" : "read";
+    MEMORY_BASIC_INFORMATION mbi{};
+    const bool has_mbi = addr && VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof mbi) == sizeof mbi;
+    if (FILE *f = fopen(path, "a"))
+    {
+        fprintf(f,
+                "UNHANDLED code=0x%08lx op=%s pc=0x%llx (%s+0x%llx) addr=0x%llx mbi_state=0x%lx mbi_prot=0x%lx "
+                "x0=0x%llx x8=0x%llx x10=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x25=0x%llx\n",
+                static_cast<unsigned long>(rec->ExceptionCode), op,
+                static_cast<unsigned long long>(ctx->Pc), mod_name, static_cast<unsigned long long>(mod_offset),
+                static_cast<unsigned long long>(addr),
+                static_cast<unsigned long>(has_mbi ? mbi.State : 0),
+                static_cast<unsigned long>(has_mbi ? mbi.Protect : 0),
+                static_cast<unsigned long long>(ctx->X0),
+                static_cast<unsigned long long>(ctx->X8),
+                static_cast<unsigned long long>(ctx->X10),
+                static_cast<unsigned long long>(ctx->Lr),
+                static_cast<unsigned long long>(ctx->Sp),
+                static_cast<unsigned long long>(ctx->Fp),
+                static_cast<unsigned long long>(ctx->X25));
+        fflush(f);
+        fclose(f);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+#endif
+
 int main(int argc, char **argv)
 {
 #ifdef _WIN32
     _fmode = _O_BINARY;
     UseRepositoryFolder();
+    SetUnhandledExceptionFilter(LogUnhandledException);
 #endif
     if (const int command = WindowsHost::Command(argc, argv); command >= 0)
         return command;

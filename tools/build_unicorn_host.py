@@ -798,7 +798,34 @@ def patch_translate_all_c_arm64_seh(text):
 '''
     # Keep the original x86-64 and x86 trampolines after the ARM64 branch.
     body = text[start + len('#ifdef _WIN64\n'):end]
-    return text[:start] + arm + body + text[end:]
+    result = text[:start] + arm + body + text[end:]
+    # Fix Unicorn's Windows lazy-commit handler bounds bug (base_end - base
+    # stayed 4 MiB even past right, failing VirtualAlloc at the end of the
+    # buffer) and page-align base down before committing.
+    old_commit = '''        if (left && base >= left && base < right) {
+            // It's our region
+            uint8_t* base_end = base + COMMIT_COUNT * 4096;
+            uint32_t size = COMMIT_COUNT * 4096;
+            if (base_end >= right) {
+                size = base_end - base;
+                // whoops, we are almost run out of memory! Commit all instead
+            }'''
+    new_commit = '''        if (left && base >= left && base < right) {
+            // It's our region
+            base = (uint8_t *)((uintptr_t)base & ~(uintptr_t)4095);
+            uint8_t* base_end = base + COMMIT_COUNT * 4096;
+            uint32_t size = COMMIT_COUNT * 4096;
+            if (base_end >= right) {
+                size = (uint32_t)(right - base);
+            }'''
+    if result.count(old_commit) != 1:
+        raise SystemExit('translate-all.c code_gen_buffer_handler form changed')
+    result = result.replace(old_commit, new_commit, 1)
+    old_veh = 'uc->seh_handle = AddVectoredExceptionHandler(0, (PVECTORED_EXCEPTION_HANDLER)closure);'
+    new_veh = 'uc->seh_handle = AddVectoredExceptionHandler(1, (PVECTORED_EXCEPTION_HANDLER)closure);'
+    if result.count(old_veh) != 1:
+        raise SystemExit('translate-all.c AddVectoredExceptionHandler form changed')
+    return result.replace(old_veh, new_veh, 1)
 
 
 def patch_tcg_target_inc_c_movi(text):

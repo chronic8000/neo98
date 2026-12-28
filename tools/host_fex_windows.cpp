@@ -4,6 +4,8 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#include <cstdio>
+#include <cstdlib>
 #include <signal.h>
 #include "../src/win32/include/sys/ucontext.h"
 
@@ -12,6 +14,41 @@ extern "C" int neo98_fex_commit_overcommit(uint64_t address);
 
 namespace
 {
+void LogUnhandledCrash(DWORD code, ULONG_PTR access_type, const void *addr, const CONTEXT *ctx)
+{
+    char dir[MAX_PATH] = {};
+    const DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", dir, MAX_PATH);
+    char path[MAX_PATH] = {};
+    if (n > 0 && n < MAX_PATH - 40)
+    {
+        snprintf(path, sizeof path, "%s\\Neo98", dir);
+        CreateDirectoryA(path, nullptr);
+        snprintf(path, sizeof path, "%s\\Neo98\\Logs", dir);
+        CreateDirectoryA(path, nullptr);
+        snprintf(path, sizeof path, "%s\\Neo98\\Logs\\crash.log", dir);
+    }
+    else
+    {
+        CreateDirectoryA("build\\Logs", nullptr);
+        snprintf(path, sizeof path, "build\\Logs\\crash.log");
+    }
+    if (FILE *f = fopen(path, "a"))
+    {
+        const char *op = access_type == 1 ? "write" : access_type == 8 ? "exec" : "read";
+        fprintf(f,
+                "CRASH code=0x%08lx op=%s pc=0x%llx addr=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x25=0x%llx\n",
+                static_cast<unsigned long>(code), op,
+                static_cast<unsigned long long>(ctx->Pc),
+                static_cast<unsigned long long>(reinterpret_cast<uintptr_t>(addr)),
+                static_cast<unsigned long long>(ctx->Lr),
+                static_cast<unsigned long long>(ctx->Sp),
+                static_cast<unsigned long long>(ctx->Fp),
+                static_cast<unsigned long long>(ctx->X25));
+        fflush(f);
+        fclose(f);
+    }
+}
+
 LONG CALLBACK Veh(EXCEPTION_POINTERS *pointers)
 {
     const DWORD code = pointers->ExceptionRecord->ExceptionCode;
@@ -80,6 +117,10 @@ LONG CALLBACK Veh(EXCEPTION_POINTERS *pointers)
     neo98_fex_signal(SIGSEGV, &info, &uc);
     if (machine.__ss.__pc == before && machine.__ss.__x[25] == ctx->X25)
     {
+        const ULONG_PTR access_type = pointers->ExceptionRecord->NumberParameters > 0
+            ? pointers->ExceptionRecord->ExceptionInformation[0]
+            : 0;
+        LogUnhandledCrash(code, access_type, info.si_addr, ctx);
         return EXCEPTION_CONTINUE_SEARCH;
     }
     ctx->X0 = machine.__ss.__x[0];

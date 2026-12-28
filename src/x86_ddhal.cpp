@@ -3341,7 +3341,7 @@ static void CopyStateKey(Gpu::State &to, const Gpu::State &from, unsigned key)
 // A state of the context changed: the block being recorded takes it.
 void Application::HalRecord(HalContext &c, unsigned key)
 {
-    if (!ddhal->recording || key >= StateKeys) return;
+    if (!ddhal || !ddhal->recording || key >= StateKeys) return;
     for (auto &b : ddhal->blocks)
         if (b.handle == ddhal->recording && b.recording && b.snapshot)
         {

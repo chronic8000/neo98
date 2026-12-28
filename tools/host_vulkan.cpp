@@ -169,6 +169,7 @@ class Vulkan final : public Gpu::Backend
     std::string cache_dir;
     bool cache_enabled = false;
     unsigned long long saved_pipeline_count = 0;
+    std::chrono::steady_clock::time_point last_cache_save{};
     unsigned long long submitted = 0, draw_count = 0, pipeline_count = 0, texture_uploads = 0, readbacks = 0,
                        descriptor_count = 0;
 
@@ -282,6 +283,20 @@ class Vulkan final : public Gpu::Backend
         fprintf(stderr, "%s: %s\n", tag, message.c_str());
         LogLine((std::string(tag) + ": " + message).c_str());
     }
+    static bool ValidPipelineCacheHeader(const std::vector<unsigned char> &data,
+                                         const VkPhysicalDeviceProperties &props)
+    {
+        if (data.size() < sizeof(VkPipelineCacheHeaderVersionOne))
+            return false;
+        VkPipelineCacheHeaderVersionOne hdr{};
+        memcpy(&hdr, data.data(), sizeof hdr);
+        return hdr.headerSize >= sizeof(VkPipelineCacheHeaderVersionOne) &&
+               hdr.headerSize <= data.size() &&
+               hdr.headerVersion == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+               hdr.vendorID == props.vendorID &&
+               hdr.deviceID == props.deviceID &&
+               memcmp(hdr.pipelineCacheUUID, props.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+    }
     void SavePipelineCache()
     {
         if (!cache_enabled || cache_dir.empty() || !device || !pipeline_cache)
@@ -293,7 +308,22 @@ class Vulkan final : public Gpu::Backend
         if (vkGetPipelineCacheData(device, pipeline_cache, &size, data.data()) != VK_SUCCESS || !size)
             return;
         if (WriteBinaryFileAtomic(PipelineCachePath(), data.data(), size))
+        {
             saved_pipeline_count = pipeline_count;
+            last_cache_save = std::chrono::steady_clock::now();
+        }
+    }
+    void MaybeSavePipelineCacheIdle()
+    {
+        if (!cache_enabled || cache_dir.empty() || !device || !pipeline_cache)
+            return;
+        if (pipeline_count <= saved_pipeline_count)
+            return;
+        const auto now = std::chrono::steady_clock::now();
+        if (last_cache_save.time_since_epoch().count() != 0 &&
+            now - last_cache_save < std::chrono::seconds(15))
+            return;
+        SavePipelineCache();
     }
 
     bool Good(VkResult result, const char *operation)
@@ -1379,10 +1409,29 @@ class Vulkan final : public Gpu::Backend
         if (instance)
             vkDestroyInstance(instance, nullptr);
         if (getenv("NEO98_GPU_STATS"))
+        {
             fprintf(stderr,
                     "VULKAN STATS batches=%llu draws=%llu pipelines=%llu texture_uploads=%llu readbacks=%llu "
                     "descriptors=%llu\n",
                     submitted, draw_count, pipeline_count, texture_uploads, readbacks, descriptor_count);
+#ifdef _WIN32
+            const char *local = getenv("LOCALAPPDATA");
+            const auto dir = local && *local
+                ? std::filesystem::path(local) / "Neo98" / "Logs"
+                : std::filesystem::path("build") / "Logs";
+            std::error_code ec;
+            std::filesystem::create_directories(dir, ec);
+            if (FILE *log = fopen((dir / "gpu_stats.log").string().c_str(), "a"))
+            {
+                fprintf(log,
+                        "VULKAN STATS batches=%llu draws=%llu pipelines=%llu texture_uploads=%llu readbacks=%llu "
+                        "descriptors=%llu\n",
+                        submitted, draw_count, pipeline_count, texture_uploads, readbacks, descriptor_count);
+                fflush(log);
+                fclose(log);
+            }
+#endif
+        }
     }
     bool Open()
     {
@@ -1531,13 +1580,20 @@ class Vulkan final : public Gpu::Backend
         if (!Good(vkCreateFence(device, &fi, nullptr, &fence), "fence"))
             return false;
         std::vector<unsigned char> cached_pipeline_data;
-        if (cache_enabled && !cache_dir.empty())
-            ReadBinaryFile(PipelineCachePath(), cached_pipeline_data);
+        if (cache_enabled && !cache_dir.empty() && ReadBinaryFile(PipelineCachePath(), cached_pipeline_data))
+        {
+            if (!ValidPipelineCacheHeader(cached_pipeline_data, properties))
+            {
+                LogLine("CACHE: ignoring invalid or mismatched pipeline cache header");
+                cached_pipeline_data.clear();
+            }
+        }
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
         pci.initialDataSize = cached_pipeline_data.size();
         pci.pInitialData = cached_pipeline_data.empty() ? nullptr : cached_pipeline_data.data();
         if (vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache) != VK_SUCCESS)
         {
+            LogLine("CACHE: vkCreatePipelineCache rejected cached data; starting empty");
             pci.initialDataSize = 0;
             pci.pInitialData = nullptr;
             if (!Good(vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache), "pipeline cache"))
@@ -2017,12 +2073,69 @@ class Vulkan final : public Gpu::Backend
                 for (unsigned i = 0; i < 16; ++i)
                     if (state.texture[stage][i] != (i % 5 == 0 ? 1.0f : 0.0f))
                     { texture_transforms |= 1u << stage; break; }
+        if (state.render[137] && !programmable_vertex && !f.transformed && !f.clip_space)
+        {
+            static unsigned lit_logged = 0;
+            unsigned active = 0;
+            for (unsigned li = 0; li < Gpu::State::Lights; ++li)
+                if (state.lights[li].enabled) ++active;
+            if (active >= 1 && lit_logged < 12 && (draw.vertex_count >= 500 || active == 8))
+            {
+                ++lit_logged;
+                const auto &l0 = state.lights[0];
+                char msg[320];
+                snprintf(msg, sizeof msg,
+                         "DIAG LIT active=%u vc=%u ic=%u fnorm=%d fdiff=%d cv=%u src=%u/%u/%u/%u amb=%08x "
+                         "md=(%.2f,%.2f,%.2f,%.2f) ma=(%.2f,%.2f,%.2f) me=(%.2f,%.2f,%.2f) "
+                         "l0=(t=%u en=%u d=%.2f,%.2f,%.2f r=%.1f att=%.3f,%.3f,%.3f) cull=%u",
+                         active, draw.vertex_count, count, f.normal, f.diffuse, state.render[141],
+                         state.render[145], state.render[146], state.render[147], state.render[148],
+                         state.render[139],
+                         state.material.diffuse[0], state.material.diffuse[1], state.material.diffuse[2], state.material.diffuse[3],
+                         state.material.ambient[0], state.material.ambient[1], state.material.ambient[2],
+                         state.material.emissive[0], state.material.emissive[1], state.material.emissive[2],
+                         l0.type, l0.enabled, l0.diffuse[0], l0.diffuse[1], l0.diffuse[2],
+                         l0.range, l0.attenuation[0], l0.attenuation[1], l0.attenuation[2], state.render[22]);
+                LogLine(msg);
+            }
+        }
+        bool has_dot3 = false;
+        for (unsigned st = 0; st < 8; ++st)
+            if (state.stage[st][1] == 24 || state.stage[st][4] == 24) has_dot3 = true;
+        if (has_dot3)
+        {
+            static unsigned dot3_logged = 0;
+            if (dot3_logged < 12)
+            {
+                ++dot3_logged;
+                char msg[220];
+                snprintf(msg, sizeof msg,
+                         "DIAG DOT3 vc=%u ic=%u prim=%u cull=%u z_en=%u z_wr=%u z_fn=%u pprog=%d vprog=%d fvf=%08x",
+                         draw.vertex_count, count, draw.primitive, state.render[22],
+                         state.render[7], state.render[14], state.render[23],
+                         state.pixel_shader.tokens ? 1 : 0, programmable_vertex ? 1 : 0, draw.fvf);
+                LogLine(msg);
+            }
+        }
         for (unsigned i = 0; i < count; ++i)
         {
             const uint64_t raw_index =
                 draw.indices ? uint64_t(draw.indices[i]) + draw.base_vertex : uint64_t(i) + draw.first_vertex;
             if (raw_index >= draw.vertex_count)
+            {
+                static unsigned oob_logged = 0;
+                if (oob_logged < 10)
+                {
+                    ++oob_logged;
+                    char msg[160];
+                    snprintf(msg, sizeof msg,
+                             "DIAG OOB_INDEX raw=%llu vcount=%u icount=%u first=%u base=%u type=%u",
+                             (unsigned long long)raw_index, draw.vertex_count, count,
+                             draw.first_vertex, draw.base_vertex, draw.primitive);
+                    LogLine(msg);
+                }
                 return;
+            }
             const unsigned index = unsigned(raw_index);
             if (indexed)
             {
@@ -2477,6 +2590,7 @@ class Vulkan final : public Gpu::Backend
             return false;
         }
         PruneTextures();
+        MaybeSavePipelineCacheIdle();
         if (cpu_width != src_w || cpu_height != src_h || !cpu_image.image)
         {
             Drop(cpu_image);
