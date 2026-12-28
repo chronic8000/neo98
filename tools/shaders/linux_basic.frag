@@ -195,7 +195,7 @@ void texture_stage(int i, inout vec4 current, inout vec2 bump, inout float lum) 
         if(kind!=0u) {
             vec3 uv=vec3(t.xy,0);uint project=STAGE(i).w;
             if(project>0u&&project<=4u&&t[project-1u]!=0)uv.xy/=t[project-1u];
-            uv.xy+=bump;if(kind==2u)uv=cube_coords(t.xyz);
+            uv.xy+=bump;if(kind==2u)uv=cube_coords(t.xyz+vec3(bump,0.0));
             tex=kind==3u?fetch_volume(i,t.xyz):fetch_texture(i,uv);tex.rgb*=lum;
             if((STAGE(i).z&256u)!=0u&&tex.a<0.5)discard;
         }

@@ -1379,6 +1379,11 @@ int main(int argc, char **argv)
             last_calls = calls;
             last_call_time = now;
         }
+        else if (vulkan_desktop && User::ScanoutBits() && !paused)
+        {
+            // Active 3D frames render through Vulkan even between guest API ticks; avoid false "(not responding)".
+            last_call_time = now;
+        }
         const bool input_waiting = last_input_time > last_call_time;
         const bool waiting = !paused && (input_waiting || session.app->SystemRunnable());
         HostHang::Observe(waiting_since, was_waiting, now, last_call_time, last_input_time, input_waiting, waiting);

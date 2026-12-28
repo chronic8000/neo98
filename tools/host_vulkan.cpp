@@ -969,12 +969,22 @@ class Vulkan final : public Gpu::Backend
         info.addressModeU = address(key[0]);
         info.addressModeV = address(key[1]);
         info.addressModeW = address(key[6]);
-        info.mipLodBias = std::clamp(Fixed::Float(key[7]), -properties.limits.maxSamplerLodBias,
+        static const float env_lod_bias = []() {
+            const char *e = getenv("NEO98_LOD_BIAS");
+            return e && *e ? float(atof(e)) : 0.0f;
+        }();
+        static const unsigned env_aniso = []() {
+            const char *e = getenv("NEO98_ANISOTROPY");
+            return e && *e ? unsigned(std::clamp(atoi(e), 0, 16)) : 0u;
+        }();
+        info.mipLodBias = std::clamp(Fixed::Float(key[7]) + env_lod_bias, -properties.limits.maxSamplerLodBias,
                                      properties.limits.maxSamplerLodBias);
         info.minLod = std::min(float(key[8]), info.maxLod);
-        info.anisotropyEnable = features.samplerAnisotropy && (key[3] == 3 || key[2] == 5);
-        info.maxAnisotropy =
-            std::clamp(float(key[5] ? key[5] : 1), 1.0f, properties.limits.maxSamplerAnisotropy);
+        const bool force_aniso = env_aniso > 1;
+        info.anisotropyEnable = features.samplerAnisotropy && (force_aniso || key[3] == 3 || key[2] == 5);
+        info.maxAnisotropy = std::clamp(
+            float(force_aniso ? std::max(env_aniso, key[5]) : (key[5] ? key[5] : 1)),
+            1.0f, properties.limits.maxSamplerAnisotropy);
         VkSampler result = VK_NULL_HANDLE;
         if (!Good(vkCreateSampler(device, &info, nullptr, &result), "sampler"))
             return VK_NULL_HANDLE;

@@ -50,7 +50,7 @@ static_assert(sizeof PageEntries / sizeof PageEntries[0] == PageEntryCount, "ent
 constexpr unsigned PageEntryBase = 0x1000;
 
 // The controls of the page.
-constexpr unsigned IdScale = 101, IdSmooth = 102;
+constexpr unsigned IdScale = 101, IdSmooth = 102, IdAniso = 103, IdLodBias = 104, IdProfile = 105, IdFpsOsd = 106;
 constexpr unsigned WmInitDialog = 0x0110, WmCommand = 0x0111, WmNotify = 0x004e;
 constexpr unsigned CbAddString = 0x143, CbGetCurSel = 0x147, CbSetCurSel = 0x14e;
 constexpr unsigned BmGetCheck = 0xf0, BmSetCheck = 0xf1;
@@ -58,6 +58,11 @@ constexpr unsigned PsmChanged = 0x468, PsnApply = 0xffffff36u;
 const char *const ScaleChoices[] = {"Automatic, as large as the window allows",
                                     "1 x, the program's own resolution",
                                     "2 x", "3 x", "4 x", "5 x", "6 x", "7 x", "8 x"};
+const char *const AnisoChoices[] = {"Application default", "2 x", "4 x", "8 x", "16 x"};
+const int AnisoValues[] = {0, 2, 4, 8, 16};
+const char *const LodBiasChoices[] = {"-1.0 (sharpest)", "-0.5", "0.0 (default)", "+0.5", "+1.0 (softer)"};
+const int LodBiasValues[] = {-10, -5, 0, 5, 10};
+const char *const ProfileChoices[] = {"Auto (PS 1.4 / VS 1.1)", "Fixed-function only (GeForce 2 MX)"};
 
 // A DLGTEMPLATE with DS_SETFONT and its items, in the 32-bit form.
 struct TemplateWriter
@@ -85,23 +90,29 @@ std::vector<unsigned char> GlidePageTemplate()
     // pages of DESK.CPL; the caption is the tab's text.
     t.Long(0x48c00040u);
     t.Long(0);
-    t.Word(8); // items
+    t.Word(16); // items
     t.Word(0); t.Word(0); t.Word(246); t.Word(212);
     t.Word(0); t.Word(0);
-    t.Text("Glide");
+    t.Text("3D / Glide");
     t.Word(8);
     t.Text("MS Sans Serif");
     constexpr unsigned Button = 0x80, Static = 0x82, Combo = 0x85;
-    t.Item(0x7, 7, 7, 232, 84, 0xffff, Button, "Resolution of 3D pictures");                 // BS_GROUPBOX
-    t.Item(0x0, 16, 21, 214, 26, 0xffff, Static,
-           "Programs for a 3dfx card draw at a multiple of their own resolution. "
-           "The picture gets sharper; what they read back stays as it was.");
-    t.Item(0x0, 16, 54, 44, 8, 0xffff, Static, "&Multiple:");
-    t.Item(0x00210003u, 62, 52, 168, 120, IdScale, Combo, "");                               // CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
-    t.Item(0x0, 16, 72, 214, 12, 0xffff, Static, "Automatic fills the window with whole multiples.");
-    t.Item(0x7, 7, 98, 232, 48, 0xffff, Button, "Edges");
-    t.Item(0x00010003u, 16, 112, 214, 10, IdSmooth, Button, "&Smooth edges with four samples per pixel");   // BS_AUTOCHECKBOX | WS_TABSTOP
-    t.Item(0x0, 16, 127, 214, 16, 0xffff, Static, "The settings take effect when a program opens its 3D window.");
+    t.Item(0x7, 7, 5, 232, 58, 0xffff, Button, "Resolution and edges (Glide)");                 // BS_GROUPBOX
+    t.Item(0x0, 14, 18, 44, 8, 0xffff, Static, "&Multiple:");
+    t.Item(0x00210003u, 64, 16, 166, 120, IdScale, Combo, "");                                  // CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP
+    t.Item(0x00010003u, 14, 36, 214, 10, IdSmooth, Button, "&Smooth edges with four samples per pixel");
+    t.Item(0x0, 14, 49, 214, 10, 0xffff, Static, "Automatic fills the window with whole multiples.");
+    t.Item(0x7, 7, 68, 232, 62, 0xffff, Button, "Texture filtering");
+    t.Item(0x0, 14, 83, 50, 8, 0xffff, Static, "&Anisotropy:");
+    t.Item(0x00210003u, 68, 81, 162, 100, IdAniso, Combo, "");
+    t.Item(0x0, 14, 103, 50, 8, 0xffff, Static, "&LOD bias:");
+    t.Item(0x00210003u, 68, 101, 162, 100, IdLodBias, Combo, "");
+    t.Item(0x0, 14, 117, 214, 10, 0xffff, Static, "Negative bias sharpens textures; positive reduces shimmer.");
+    t.Item(0x7, 7, 135, 232, 58, 0xffff, Button, "Direct3D compatibility");
+    t.Item(0x0, 14, 150, 50, 8, 0xffff, Static, "&Profile:");
+    t.Item(0x00210003u, 68, 148, 162, 80, IdProfile, Combo, "");
+    t.Item(0x00010003u, 14, 168, 214, 10, IdFpsOsd, Button, "Show &FPS counter overlay (when supported)");
+    t.Item(0x0, 14, 180, 214, 10, 0xffff, Static, "Changes take effect when a program opens its 3D window.");
     return t.bytes;
 }
 } // namespace
@@ -146,19 +157,19 @@ bool Application::GlidePageStore(int scale, bool smooth)
     PutString(text, "System\\CurrentControlSet\\Services\\3Dfx\\Device0\\glide");
     const unsigned create[] = {0x80000002u, text, 0, 0, 0, 0xf003f, 0, text + 400, text + 404};
     bool stored = false;
-    if (!Api("RegCreateKeyExA", create))
+        if (!Api("RegCreateKeyExA", create))
     {
         const unsigned key = Read32(text + 400);
+        auto write_str = [&](const char *name, const char *val) {
+            PutString(text + 300, name);
+            PutString(text + 340, val);
+            const unsigned args[] = {key, text + 300, 0, 1, text + 340, unsigned(strlen(val) + 1)};
+            return !Api("RegSetValueExA", args);
+        };
         char number[16];
         snprintf(number, sizeof number, "%d", scale);
-        PutString(text + 300, "NEO98_SCALE");
-        PutString(text + 340, number);
-        const unsigned scale_value[] = {key, text + 300, 0, 1, text + 340, unsigned(strlen(number) + 1)};
-        stored = !Api("RegSetValueExA", scale_value);
-        PutString(text + 300, "NEO98_ANTIALIAS");
-        PutString(text + 340, smooth ? "1" : "0");
-        const unsigned smooth_value[] = {key, text + 300, 0, 1, text + 340, 2};
-        stored = !Api("RegSetValueExA", smooth_value) && stored;
+        stored = write_str("NEO98_SCALE", number);
+        stored = write_str("NEO98_ANTIALIAS", smooth ? "1" : "0") && stored;
         const unsigned close[] = {key};
         Api("RegCloseKey", close);
     }
@@ -332,24 +343,43 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
         };
         if (message == WmInitDialog)
         {
-            const unsigned combo = item(IdScale);
             const unsigned text = Allocate(64);
             if (!text) return 1;
-            for (const char *choice : ScaleChoices)
-            {
-                PutString(text, choice);
-                send(combo, CbAddString, 0, text);
-            }
+            auto fill_combo = [&](unsigned id, const char *const *choices, unsigned n) {
+                const unsigned combo = item(id);
+                for (unsigned i = 0; i < n; ++i)
+                {
+                    PutString(text, choices[i]);
+                    send(combo, CbAddString, 0, text);
+                }
+                return combo;
+            };
+            const unsigned combo_scale = fill_combo(IdScale, ScaleChoices, 9);
+            const unsigned combo_aniso = fill_combo(IdAniso, AnisoChoices, 5);
+            const unsigned combo_lod = fill_combo(IdLodBias, LodBiasChoices, 5);
+            const unsigned combo_prof = fill_combo(IdProfile, ProfileChoices, 2);
             Free(text);
             const int scale = setting("NEO98_SCALE");
-            send(combo, CbSetCurSel, unsigned(scale < 0 || scale > 8 ? 0 : scale), 0);
+            send(combo_scale, CbSetCurSel, unsigned(scale < 0 || scale > 8 ? 0 : scale), 0);
             send(item(IdSmooth), BmSetCheck, setting("NEO98_ANTIALIAS") > 0 ? 1 : 0, 0);
+            const int aniso = setting("NEO98_ANISOTROPY");
+            unsigned aniso_sel = 0;
+            for (unsigned i = 0; i < 5; ++i) if (AnisoValues[i] == aniso) aniso_sel = i;
+            send(combo_aniso, CbSetCurSel, aniso_sel, 0);
+            const int lod = setting("NEO98_LOD_BIAS");
+            unsigned lod_sel = 2; // 0.0 default
+            for (unsigned i = 0; i < 5; ++i) if (LodBiasValues[i] == lod) lod_sel = i;
+            send(combo_lod, CbSetCurSel, lod_sel, 0);
+            send(combo_prof, CbSetCurSel, setting("NEO98_D3D_PROFILE") > 0 ? 1u : 0u, 0);
+            send(item(IdFpsOsd), BmSetCheck, setting("NEO98_FPS_OSD") > 0 ? 1 : 0, 0);
             return 1;
         }
         if (message == WmCommand)
         {
             const unsigned id = wp & 0xffff, code = wp >> 16;
-            if ((id == IdScale && code == 1 /* CBN_SELCHANGE */) || (id == IdSmooth && code == 0 /* BN_CLICKED */))
+            const bool combo_changed = (id == IdScale || id == IdAniso || id == IdLodBias || id == IdProfile) && code == 1;
+            const bool check_changed = (id == IdSmooth || id == IdFpsOsd) && code == 0;
+            if (combo_changed || check_changed)
             {
                 const unsigned parent_args[] = {window};
                 send(Api("GetParent", parent_args), PsmChanged, window, 0);
@@ -360,7 +390,37 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
         {
             const int choice = int(send(item(IdScale), CbGetCurSel, 0, 0));
             const bool smooth = send(item(IdSmooth), BmGetCheck, 0, 0) == 1;
-            const bool stored = GlidePageStore(choice < 0 ? 0 : choice, smooth);
+            bool stored = GlidePageStore(choice < 0 ? 0 : choice, smooth);
+            // Store extended 3D driver settings in the same registry key.
+            const unsigned text = Allocate(600);
+            if (text)
+            {
+                PutString(text, "System\\CurrentControlSet\\Services\\3Dfx\\Device0\\glide");
+                const unsigned create[] = {0x80000002u, text, 0, 0, 0, 0xf003f, 0, text + 400, text + 404};
+                if (!Api("RegCreateKeyExA", create))
+                {
+                    const unsigned key = Read32(text + 400);
+                    auto write_int = [&](const char *name, int val) {
+                        char number[16];
+                        snprintf(number, sizeof number, "%d", val);
+                        PutString(text + 300, name);
+                        PutString(text + 340, number);
+                        const unsigned args[] = {key, text + 300, 0, 1, text + 340, unsigned(strlen(number) + 1)};
+                        return !Api("RegSetValueExA", args);
+                    };
+                    const int ai = int(send(item(IdAniso), CbGetCurSel, 0, 0));
+                    const int li = int(send(item(IdLodBias), CbGetCurSel, 0, 0));
+                    const int pi = int(send(item(IdProfile), CbGetCurSel, 0, 0));
+                    const int osd = send(item(IdFpsOsd), BmGetCheck, 0, 0) == 1 ? 1 : 0;
+                    stored = write_int("NEO98_ANISOTROPY", AnisoValues[ai >= 0 && ai < 5 ? ai : 0]) && stored;
+                    stored = write_int("NEO98_LOD_BIAS", LodBiasValues[li >= 0 && li < 5 ? li : 2]) && stored;
+                    stored = write_int("NEO98_D3D_PROFILE", pi > 0 ? 1 : 0) && stored;
+                    stored = write_int("NEO98_FPS_OSD", osd) && stored;
+                    const unsigned close[] = {key};
+                    Api("RegCloseKey", close);
+                }
+                Free(text);
+            }
             // DWL_MSGRESULT: PSNRET_NOERROR, or PSNRET_INVALID_NOCHANGEPAGE
             // when the key could not be written.
             const unsigned result[] = {window, 0, stored ? 0u : 2u};
