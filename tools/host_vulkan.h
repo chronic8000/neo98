@@ -21,8 +21,12 @@ struct ScreenBuffer
 };
 bool AttachScreen(unsigned width, unsigned height, const unsigned long long *layouts, unsigned count);
 void Detach();
+void ReleaseSwapchain();
 bool CanPresent(const unsigned char *bits);
 bool Present(const unsigned char *bits, int width, int height, int canvas_width = 0, int canvas_height = 0);
+bool PresentPixels(const unsigned char *bits, int src_width, int src_height, int out_width, int out_height);
+bool Failed();
+void Log(const char *message);
 // The picture into the buffer the screen does not show. The guest's part of
 // it starts at x, y and is width x height large. The caller shows the buffer
 // before it asks for the next one.

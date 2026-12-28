@@ -190,6 +190,10 @@ class Desktop final : public Painter
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
     VkSemaphore acquired = VK_NULL_HANDLE;
     std::vector<VkSemaphore> finished;
+    int surface_w = 0, surface_h = 0;
+#ifdef _WIN32
+    HWND hwnd = nullptr;
+#endif
     void DropSwapchain()
     {
         if (!device) return;
@@ -199,6 +203,7 @@ class Desktop final : public Painter
         finished.clear();
         if (swapchain) vkDestroySwapchainKHR(device, swapchain, nullptr);
         swapchain = VK_NULL_HANDLE;
+        surface_w = surface_h = 0;
     }
     bool MakeSwapchain(int w, int h)
     {
@@ -251,6 +256,8 @@ class Desktop final : public Painter
                     info.presentMode, info.minImageCount, info.imageUsage, info.preTransform, info.compositeAlpha, w, h);
             return false;
         }
+        surface_w = w;
+        surface_h = h;
         if (!MakePass(format->format, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR)) return false;
         vkGetSwapchainImagesKHR(device, swapchain, &count, nullptr);
         std::vector<VkImage> images(count);
@@ -270,9 +277,10 @@ class Desktop final : public Painter
         instance = inst; physical = phys; device = dev; queue = q; family = fam;
 #ifdef _WIN32
         (void)display;
+        hwnd = reinterpret_cast<HWND>(window);
         VkWin32SurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_WIN32_SURFACE_CREATE_INFO_KHR};
         info.hinstance = GetModuleHandleW(nullptr);
-        info.hwnd = reinterpret_cast<HWND>(window);
+        info.hwnd = hwnd;
         if (!Good(vkCreateWin32SurfaceKHR(instance, &info, nullptr, &surface), "surface")) return false;
 #else
         VkXlibSurfaceCreateInfoKHR info{VK_STRUCTURE_TYPE_XLIB_SURFACE_CREATE_INFO_KHR};
@@ -291,9 +299,22 @@ class Desktop final : public Painter
         if (device && acquired) vkDestroySemaphore(device, acquired, nullptr);
         if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
     }
+    void ReleaseSwapchain() { DropSwapchain(); }
     bool Acquire(int w, int h)
     {
-        if ((!swapchain || extent.width != unsigned(w) || extent.height != unsigned(h)) && !MakeSwapchain(w, h)) return false;
+#ifdef _WIN32
+        if (hwnd)
+        {
+            RECT rc{};
+            if (GetClientRect(hwnd, &rc))
+            {
+                w = rc.right - rc.left;
+                h = rc.bottom - rc.top;
+            }
+        }
+#endif
+        if (w <= 0 || h <= 0) return false;
+        if ((!swapchain || surface_w != w || surface_h != h) && !MakeSwapchain(w, h)) return false;
         auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
             if (!MakeSwapchain(w, h)) return false;

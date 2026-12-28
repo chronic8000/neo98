@@ -1345,11 +1345,12 @@ bool Application::HalGatherInputs(HalContext &c, const HalElement *elements, uns
                                   unsigned vertex_base, unsigned &slots)
 {
     auto &h = *ddhal;
+    if (!vertices) { DriverTrace("DDHAL draw8 zero vertices", 0); return false; }
     slots = 1;
     for (unsigned e = 0; e < count; ++e)
         if (elements[e].reg + 1 > slots) slots = elements[e].reg + 1;
     const unsigned bytes = vertices * slots * 16;
-    if (!Grow(h.stream_vertices, h.stream_capacity, bytes + 64)) return false;
+    if (!Grow(h.stream_vertices, h.stream_capacity, bytes + 64)) { DriverTrace("DDHAL draw8 input buffer alloc failed", bytes); return false; }
     float *out = reinterpret_cast<float *>(h.stream_vertices);
     for (unsigned i = 0; i < vertices * slots; ++i)
     {
@@ -1390,7 +1391,11 @@ bool Application::HalGatherInputs(HalContext &c, const HalElement *elements, uns
             (size != ~0u && (from > size || length > size - from)) ||
             !Grow(scratch, scratch_capacity, unsigned(length)) || !Read(address + unsigned(from), scratch, unsigned(length)))
         {
-            DriverTrace("DDHAL draw8 stream unreadable", s);
+            char detail[160];
+            snprintf(detail, sizeof detail,
+                     "DDHAL draw8 stream=%u unreadable from=%llu len=%llu size=%u stride=%u first=%u verts=%u ext=%u",
+                     s, from, length, size, stride, first, vertices, extent);
+            DriverTrace(detail, address);
             ok = false;
             break;
         }
@@ -2518,8 +2523,8 @@ unsigned Application::HalDriverInfo2(unsigned out, unsigned expected)
     const unsigned planes = Read32(e + H::ExtendedCaps::MaxUserClipPlanes);
     c[C::MaxUserClipPlanes] = planes & 0xffff;
     c[C::MaxVertexBlendMatrices] = planes >> 16;
-    const float one = 1.0f;
-    memcpy(&c[C::MaxPointSize], &one, 4);
+    const float max_point = gpu_backend->MaxPointSize();
+    memcpy(&c[C::MaxPointSize], &max_point, 4);
     c[C::MaxPrimitiveCount] = 0xffff;
     c[C::MaxVertexIndex] = 0xffff;
     c[C::MaxStreams] = 1;
@@ -3719,8 +3724,20 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
             }
             if (widened && size != ~0u && (offset > size || vertices * stride > size - offset)) declared_range();
             const unsigned bytes = vertices * stride;
-            if (size != ~0u && (offset > size || bytes > size - offset)) { DriverTrace("DDHAL draw8 past the stream", offset); return false; }
-            if (!Grow(h.stream_vertices, h.stream_capacity, bytes + 64) || !Read(address + offset, h.stream_vertices, bytes)) return false;
+            if (size != ~0u && (offset > size || bytes > size - offset))
+            {
+                char detail[160];
+                snprintf(detail, sizeof detail,
+                         "DDHAL draw8 past stream offset=%u bytes=%u size=%u stride=%u verts=%u base=%u min=%u",
+                         offset, bytes, size, stride, vertices, declared_offset, declared_min);
+                DriverTrace(detail, c.streams[0].handle);
+                return false;
+            }
+            if (!Grow(h.stream_vertices, h.stream_capacity, bytes + 64) || !Read(address + offset, h.stream_vertices, bytes))
+            {
+                DriverTrace("DDHAL draw8 stream read failed", address + offset);
+                return false;
+            }
             d.stride = stride;
         }
         if (!program) d.fvf = c.vertex_shader;
@@ -4539,10 +4556,19 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
                 const unsigned b = at + i * 24, type = dword(b), base = dword(b + 4), min_index = dword(b + 8);
                 const unsigned vertices = dword(b + 12), start_index = dword(b + 16), primitives = dword(b + 20);
                 const bool second = op == H::DP2::DrawIndexedPrimitive2;
-                const unsigned offset = second ? base + min_index * stream_stride() : (base + min_index) * stream_stride();
+                const long long signed_offset = second
+                    ? (long long)base + (long long)min_index * (long long)stream_stride()
+                    : ((long long)(int)base + (long long)min_index) * (long long)stream_stride();
+                const unsigned offset = signed_offset >= 0 && signed_offset <= ~0u ? unsigned(signed_offset) : 0u;
                 const unsigned index_offset = second ? start_index : start_index * c.index_stride;
-                if (!stream_draw(type, primitives, offset, vertices, min_index, true, index_offset))
-                    return fail(start, "DDHAL DP2 indexed stream draw failed");
+                if (signed_offset < 0 || !stream_draw(type, primitives, offset, vertices, min_index, true, index_offset))
+                {
+                    char detail[160];
+                    snprintf(detail, sizeof detail,
+                             "DDHAL DP2 indexed stream draw skipped at=%u type=%u base=%d min=%u verts=%u start=%u prims=%u",
+                             start, type, int(base), min_index, vertices, start_index, primitives);
+                    DriverTrace(detail, start);
+                }
             }
             at += count * 24;
             break;

@@ -349,6 +349,8 @@ class Backend
     virtual bool PixelShaders() const = 0;
     // Whether the backend runs vertex shaders 1.1 (State::vertex_shader, Draw::shader_inputs).
     virtual bool VertexShaders() const = 0;
+    // Maximum point size (pixels) reported in D3DCAPS8/9::MaxPointSize.
+    virtual float MaxPointSize() const { return 1.0f; }
     // One batch on one render target, with or without a depth surface. Begin
     // brings the guest's bytes of the target in; End closes the logical batch.
     // Backends may retain GPU work across batches until Sync makes it visible

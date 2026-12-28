@@ -187,7 +187,9 @@ std::string Calls(const std::string &s)
 std::string Body(std::string msl, bool pixel)
 {
     msl = msl.substr(msl.find('{'));
-    Replace(msl, "constant float4 *k = c;", "vec4 k[256]; for(uint i=0u;i<256u;++i) k[i]=c[i];");
+    Replace(msl, "constant float4 *k = c;",
+            pixel ? "vec4 k[32]; for(uint i=0u;i<32u;++i) k[i]=c[i];"
+                  : "vec4 k[256]; for(uint i=0u;i<256u;++i) k[i]=c[i];");
     msl = std::regex_replace(msl, std::regex("\\(void\\)[A-Za-z_][A-Za-z_0-9]*;"), "");
     Replace(msl, "float4", "vec4");
     Replace(msl, "float3", "vec3");

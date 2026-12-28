@@ -18,6 +18,7 @@
 #endif
 #include <algorithm>
 #include <cstring>
+#include <filesystem>
 #include <vulkan/vulkan.h>
 #ifdef _WIN32
 #include <vulkan/vulkan_win32.h>
@@ -81,7 +82,7 @@ class Vulkan final : public Gpu::Backend
     VkShaderModule clip_vertex = VK_NULL_HANDLE;
     VkShaderModule vertex = VK_NULL_HANDLE, fragment = VK_NULL_HANDLE;
     VkShaderModule glide_vertex = VK_NULL_HANDLE, glide_fragment = VK_NULL_HANDLE;
-    VkShaderModule w_fragment = VK_NULL_HANDLE;
+    VkShaderModule w_fragment = VK_NULL_HANDLE, point_fragment = VK_NULL_HANDLE;
     VkShaderModule flat_vertex = VK_NULL_HANDLE, flat_fragment = VK_NULL_HANDLE,
                    flat_w_fragment = VK_NULL_HANDLE;
     std::map<std::vector<unsigned>, std::pair<VkShaderModule, unsigned>> programs;
@@ -91,8 +92,9 @@ class Vulkan final : public Gpu::Backend
     VkRenderPass pass = VK_NULL_HANDLE;
     VkFramebuffer framebuffer = VK_NULL_HANDLE;
     VkPipelineCache pipeline_cache = VK_NULL_HANDLE;
-    Image color, depth_image;
-    Buffer pixels, depth_pixels;
+    Image color, depth_image, cpu_image;
+    Buffer pixels, depth_pixels, cpu_pixels;
+    int cpu_width = 0, cpu_height = 0;
     struct CachedColor
     {
         Image image;
@@ -159,14 +161,143 @@ class Vulkan final : public Gpu::Backend
     bool color_initialized = false;
     bool staging_current = false;
     char name[320] = {};
+    std::string cache_dir;
+    bool cache_enabled = false;
+    unsigned long long saved_pipeline_count = 0;
     unsigned long long submitted = 0, draw_count = 0, pipeline_count = 0, texture_uploads = 0, readbacks = 0,
                        descriptor_count = 0;
+
+    static bool CacheEnabled()
+    {
+        const char *env = getenv("NEO98_VULKAN_CACHE");
+        return !env || (strcmp(env, "0") != 0 && strcmp(env, "false") != 0 && strcmp(env, "off") != 0);
+    }
+    static std::string ResolveCacheDir()
+    {
+        if (const char *override_dir = getenv("NEO98_VULKAN_CACHE_DIR"); override_dir && *override_dir)
+            return override_dir;
+#ifdef _WIN32
+        if (const char *local = getenv("LOCALAPPDATA"); local && *local)
+            return (std::filesystem::path(local) / "Neo98" / "vulkan-cache").string();
+        return "build\\vulkan-cache";
+#else
+        if (const char *xdg = getenv("XDG_CACHE_HOME"); xdg && *xdg)
+            return (std::filesystem::path(xdg) / "neo98" / "vulkan").string();
+        if (const char *home = getenv("HOME"); home && *home)
+            return (std::filesystem::path(home) / ".cache" / "neo98" / "vulkan").string();
+        return "";
+#endif
+    }
+    static bool ReadBinaryFile(const std::filesystem::path &path, std::vector<unsigned char> &out)
+    {
+        std::error_code ec;
+        const auto file_size = std::filesystem::file_size(path, ec);
+        if (ec || !std::filesystem::is_regular_file(path, ec) || file_size == 0 ||
+            file_size > 256ull * 1024 * 1024)
+            return false;
+        FILE *f = fopen(path.string().c_str(), "rb");
+        if (!f)
+            return false;
+        out.resize(size_t(file_size));
+        const size_t got = fread(out.data(), 1, out.size(), f);
+        fclose(f);
+        if (got != out.size())
+        {
+            out.clear();
+            return false;
+        }
+        return true;
+    }
+    static bool WriteBinaryFileAtomic(const std::filesystem::path &path, const void *data, size_t size)
+    {
+        if (!data || !size)
+            return false;
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        const auto tmp = path.string() + ".tmp";
+        FILE *f = fopen(tmp.c_str(), "wb");
+        if (!f)
+            return false;
+        const size_t put = fwrite(data, 1, size, f);
+        const bool ok = put == size && fclose(f) == 0;
+        if (put != size)
+            fclose(f);
+        if (!ok)
+        {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+        std::filesystem::rename(tmp, path, ec);
+        if (ec)
+        {
+            std::filesystem::remove(path, ec);
+            ec.clear();
+            std::filesystem::rename(tmp, path, ec);
+        }
+        if (ec)
+        {
+            std::filesystem::remove(tmp, ec);
+            return false;
+        }
+        return true;
+    }
+    static unsigned long long ShaderCacheHash(const unsigned *tokens, unsigned count, bool pixel,
+                                              bool wbuffer, bool flat)
+    {
+        // Bump this version whenever d3d_shader_msl.cpp, vulkan_program.cpp, or shader templates change.
+        unsigned long long h = 0xcbf29ce484222325ull;
+        auto mix = [&](unsigned v)
+        {
+            h ^= v;
+            h *= 0x100000001b3ull;
+        };
+        mix(0x4e393803u);
+        mix(pixel ? 1u : 0u);
+        mix(wbuffer ? 1u : 0u);
+        mix(flat ? 1u : 0u);
+        mix(count);
+        for (unsigned i = 0; i < count; ++i)
+            mix(tokens[i]);
+        return h;
+    }
+    std::filesystem::path PipelineCachePath() const
+    {
+        char file[96];
+        snprintf(file, sizeof file, "pipeline_cache_%04x_%04x.bin", properties.vendorID, properties.deviceID);
+        return std::filesystem::path(cache_dir) / file;
+    }
+    std::filesystem::path SpirvCachePath(unsigned long long hash) const
+    {
+        char file[64];
+        snprintf(file, sizeof file, "spv_%016llx.spv", hash);
+        return std::filesystem::path(cache_dir) / file;
+    }
+    void LogError(const char *tag, const std::string &message) const
+    {
+        fprintf(stderr, "%s: %s\n", tag, message.c_str());
+        LogLine((std::string(tag) + ": " + message).c_str());
+    }
+    void SavePipelineCache()
+    {
+        if (!cache_enabled || cache_dir.empty() || !device || !pipeline_cache)
+            return;
+        size_t size = 0;
+        if (vkGetPipelineCacheData(device, pipeline_cache, &size, nullptr) != VK_SUCCESS || !size)
+            return;
+        std::vector<unsigned char> data(size);
+        if (vkGetPipelineCacheData(device, pipeline_cache, &size, data.data()) != VK_SUCCESS || !size)
+            return;
+        if (WriteBinaryFileAtomic(PipelineCachePath(), data.data(), size))
+            saved_pipeline_count = pipeline_count;
+    }
 
     bool Good(VkResult result, const char *operation)
     {
         if (result == VK_SUCCESS)
             return true;
-        fprintf(stderr, "Vulkan %s failed: %d\n", operation, result);
+        char msg[160];
+        snprintf(msg, sizeof msg, "Vulkan %s failed: %d", operation, result);
+        LogError("VULKAN", msg);
         failed = true;
         return false;
     }
@@ -584,19 +715,52 @@ class Vulkan final : public Gpu::Backend
             id = found->second.second;
             return found->second.first;
         }
-        std::string source, error;
         std::vector<unsigned> words;
         VkShaderModule module = VK_NULL_HANDLE;
-        if (Program::Translate(shader.tokens, shader.count, pixel, wbuffer, source, error, flat) &&
-            Program::Compile(source, pixel, words, error))
+        const unsigned long long spv_hash = ShaderCacheHash(shader.tokens, shader.count, pixel, wbuffer, flat);
+        bool loaded_cache = false;
+        if (cache_enabled && !cache_dir.empty())
         {
-            VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
-            info.codeSize = words.size() * 4;
-            info.pCode = words.data();
-            Good(vkCreateShaderModule(device, &info, nullptr, &module), "D3D shader module");
+            std::vector<unsigned char> cached;
+            if (ReadBinaryFile(SpirvCachePath(spv_hash), cached) && cached.size() >= 20 &&
+                cached.size() % 4 == 0)
+            {
+                words.resize(cached.size() / 4);
+                memcpy(words.data(), cached.data(), cached.size());
+                if (words[0] == 0x07230203u)
+                {
+                    VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                    info.codeSize = words.size() * 4;
+                    info.pCode = words.data();
+                    if (vkCreateShaderModule(device, &info, nullptr, &module) == VK_SUCCESS)
+                        loaded_cache = true;
+                    else
+                        words.clear();
+                }
+                else
+                    words.clear();
+            }
         }
-        else
-            fprintf(stderr, "Vulkan D3D shader: %s\n", error.c_str());
+        if (!loaded_cache)
+        {
+            std::string source, error;
+            if (Program::Translate(shader.tokens, shader.count, pixel, wbuffer, source, error, flat) &&
+                Program::Compile(source, pixel, words, error))
+            {
+                VkShaderModuleCreateInfo info{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
+                info.codeSize = words.size() * 4;
+                info.pCode = words.data();
+                if (Good(vkCreateShaderModule(device, &info, nullptr, &module), "D3D shader module") &&
+                    cache_enabled && !cache_dir.empty())
+                    WriteBinaryFileAtomic(SpirvCachePath(spv_hash), words.data(), words.size() * 4);
+            }
+            else
+            {
+                char tag[64];
+                snprintf(tag, sizeof tag, "Vulkan D3D shader (%s count=%u)", pixel ? "ps" : "vs", shader.count);
+                LogError(tag, error);
+            }
+        }
         id = unsigned(programs.size()) + 1;
         programs.emplace(std::move(key), std::make_pair(module, id));
         return module;
@@ -609,7 +773,11 @@ class Vulkan final : public Gpu::Backend
         key[27] = flat;
         key[28 + FixedConstants] = packed;
         VkShaderModule vs = glide ? glide_vertex : packed ? clip_vertex : flat ? flat_vertex : vertex;
+        const bool point_sprite = !glide && !state.pixel_shader.tokens &&
+                                  topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && state.render[156] != 0;
+        key[24] = unsigned(glide) | (point_sprite ? 2u : 0u);
         VkShaderModule ps = glide                  ? glide_fragment
+                            : point_sprite         ? point_fragment
                             : state.render[7] == 2 ? (flat ? flat_w_fragment : w_fragment)
                                                    : (flat ? flat_fragment : fragment);
         if (!glide && state.vertex_shader.tokens)
@@ -763,7 +931,10 @@ class Vulkan final : public Gpu::Backend
         info.renderPass = pass;
         VkPipeline result = VK_NULL_HANDLE;
         if (!Good(vkCreateGraphicsPipelines(device, pipeline_cache, 1, &info, nullptr, &result), "pipeline"))
+        {
+            LogLine("Vulkan pipeline creation failed");
             return VK_NULL_HANDLE;
+        }
         pipelines.emplace(key, result);
         ++pipeline_count;
         return result;
@@ -821,6 +992,10 @@ class Vulkan final : public Gpu::Backend
         {
             fprintf(stderr, "Vulkan texture rejected dimensions w=%d h=%d slices=%d faces=%d\n",
                     given.width, given.height, given.slices, given.faces ? 1 : 0);
+            char msg[128];
+            snprintf(msg, sizeof msg, "Vulkan texture rejected dimensions w=%d h=%d slices=%d faces=%d",
+                     given.width, given.height, given.slices, given.faces ? 1 : 0);
+            LogLine(msg);
             return nullptr;
         }
         const unsigned layers = given.faces ? 6 : 1, levels = given.level_count + 1;
@@ -930,7 +1105,8 @@ class Vulkan final : public Gpu::Backend
         ++texture_uploads;
         return entry;
     }
-    VkDescriptorSet BindTextures(const Gpu::State &state, const GlideUniforms *glide = nullptr)
+    VkDescriptorSet BindTextures(const Gpu::State &state, const GlideUniforms *glide = nullptr,
+                                 bool point_sprite = false)
     {
         RenderProfile::Scope profile(RenderProfile::GpuBindings);
         static unsigned white = 0xffffffff;
@@ -1001,6 +1177,19 @@ class Vulkan final : public Gpu::Backend
                 u.bumps[i][j] = Fixed::Float(s[7 + j]);
             u.luminance[i][0] = Fixed::Float(s[22]);
             u.luminance[i][1] = Fixed::Float(s[23]);
+            static int bump_logs = 0;
+            if ((color.op == 22 || color.op == 23) && bump_logs < 8)
+            {
+                char msg[220];
+                snprintf(msg, sizeof msg,
+                         "BUMP st=%u op=%u tex=%d w=%d h=%d bump=%d lum=%d next_op=%u next_kind=%u mat=(%.2f,%.2f,%.2f,%.2f) l=(%.2f,%.2f)",
+                         i, color.op, textured[i] ? 1 : 0, bound[i].width, bound[i].height, bound[i].bump ? 1 : 0,
+                         bound[i].bump_luminance ? 1 : 0, i + 1 < 8 ? state.stage[i + 1][1] : 0,
+                         i + 1 < 8 && textured[i + 1] ? (bound[i + 1].faces ? 2 : 1) : 0,
+                         u.bumps[i][0], u.bumps[i][1], u.bumps[i][2], u.bumps[i][3], u.luminance[i][0], u.luminance[i][1]);
+                LogLine(msg);
+                ++bump_logs;
+            }
         }
         u.factor = Fixed::Color(state.render[60]);
         u.fog_color = Fixed::Color(state.render[34]);
@@ -1011,6 +1200,7 @@ class Vulkan final : public Gpu::Backend
         u.tests[2] = state.render[15];
         u.tests[3] = state.render[29];
         u.flags[0] = state.render[28];
+        u.flags[1] = unsigned(point_sprite);
         u.w_range = {{state.w_near, state.w_far > state.w_near ? state.w_far : state.w_near + 1, 0, 0}};
         const size_t uniform_size = glide ? sizeof *glide : sizeof u;
         std::string key;
@@ -1124,6 +1314,9 @@ class Vulkan final : public Gpu::Backend
             desktop.reset();
             buffers.reset();
             DropTarget();
+            Drop(cpu_image);
+            Drop(cpu_pixels);
+            cpu_width = cpu_height = 0;
             for (auto &t : textures)
                 Drop(t->image);
             for (auto &image : retired)
@@ -1157,6 +1350,8 @@ class Vulkan final : public Gpu::Backend
                 vkDestroyShaderModule(device, glide_fragment, nullptr);
             if (w_fragment)
                 vkDestroyShaderModule(device, w_fragment, nullptr);
+            if (point_fragment)
+                vkDestroyShaderModule(device, point_fragment, nullptr);
             if (flat_vertex)
                 vkDestroyShaderModule(device, flat_vertex, nullptr);
             if (flat_fragment)
@@ -1167,7 +1362,10 @@ class Vulkan final : public Gpu::Backend
                 if (p.second.first)
                     vkDestroyShaderModule(device, p.second.first, nullptr);
             if (pipeline_cache)
+            {
+                SavePipelineCache();
                 vkDestroyPipelineCache(device, pipeline_cache, nullptr);
+            }
             if (fence)
                 vkDestroyFence(device, fence, nullptr);
             if (pool)
@@ -1302,6 +1500,18 @@ class Vulkan final : public Gpu::Backend
         vkGetDeviceQueue(device, family, 0, &queue);
         vkGetPhysicalDeviceProperties(physical, &properties);
         snprintf(name, sizeof name, "Vulkan: %s", properties.deviceName);
+        cache_enabled = CacheEnabled();
+        cache_dir = cache_enabled ? ResolveCacheDir() : "";
+        {
+            char info_msg[240];
+            snprintf(info_msg, sizeof info_msg,
+                     "INIT gpu='%s' vendor=%04x device=%04x maxAlloc=%u maxSamplers=%u maxTex2D=%u maxPoint=(%.1f,%.1f)",
+                     properties.deviceName, properties.vendorID, properties.deviceID,
+                     properties.limits.maxMemoryAllocationCount, properties.limits.maxSamplerAllocationCount,
+                     properties.limits.maxImageDimension2D,
+                     properties.limits.pointSizeRange[0], properties.limits.pointSizeRange[1]);
+            LogLine(info_msg);
+        }
         VkCommandPoolCreateInfo pi{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
         pi.queueFamilyIndex = family;
         pi.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
@@ -1316,9 +1526,19 @@ class Vulkan final : public Gpu::Backend
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         if (!Good(vkCreateFence(device, &fi, nullptr, &fence), "fence"))
             return false;
+        std::vector<unsigned char> cached_pipeline_data;
+        if (cache_enabled && !cache_dir.empty())
+            ReadBinaryFile(PipelineCachePath(), cached_pipeline_data);
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        if (!Good(vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache), "pipeline cache"))
-            return false;
+        pci.initialDataSize = cached_pipeline_data.size();
+        pci.pInitialData = cached_pipeline_data.empty() ? nullptr : cached_pipeline_data.data();
+        if (vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache) != VK_SUCCESS)
+        {
+            pci.initialDataSize = 0;
+            pci.pInitialData = nullptr;
+            if (!Good(vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache), "pipeline cache"))
+                return false;
+        }
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize = sizeof Vulkan_clip_vert;
         si.pCode = Vulkan_clip_vert;
@@ -1334,6 +1554,10 @@ class Vulkan final : public Gpu::Backend
         si.codeSize = sizeof Vulkan_w_frag;
         si.pCode = Vulkan_w_frag;
         if (!Good(vkCreateShaderModule(device, &si, nullptr, &w_fragment), "W-buffer shader"))
+            return false;
+        si.codeSize = sizeof Vulkan_point_frag;
+        si.pCode = Vulkan_point_frag;
+        if (!Good(vkCreateShaderModule(device, &si, nullptr, &point_fragment), "point sprite shader"))
             return false;
         si.codeSize = sizeof Vulkan_flat_vert;
         si.pCode = Vulkan_flat_vert;
@@ -1432,6 +1656,10 @@ class Vulkan final : public Gpu::Backend
     bool VertexShaders() const override
     {
         return !getenv("NEO98_D3D_NO_VERTEX_SHADERS") && Program::Available();
+    }
+    float MaxPointSize() const override
+    {
+        return features.largePoints ? std::clamp(properties.limits.pointSizeRange[1], 1.0f, 64.0f) : 1.0f;
     }
     bool Glide() const override { return !getenv("NEO98_NO_GLIDE"); }
     bool Begin(const Gpu::Surface &surface, const Gpu::Surface *z) override
@@ -1712,12 +1940,24 @@ class Vulkan final : public Gpu::Backend
             return;
         if (indexed)
         {
-            vertex_remap.assign(draw.vertex_count, ~0u);
+            if (vertex_remap.size() < draw.vertex_count)
+            {
+                vertex_remap.resize(draw.vertex_count, 0);
+                vertex_epoch.resize(draw.vertex_count, 0);
+            }
+            if (++current_epoch == 0)
+            {
+                std::fill(vertex_epoch.begin(), vertex_epoch.end(), 0);
+                current_epoch = 1;
+            }
             index_data.reserve(count);
         }
-        std::unique_ptr<Fixed::Prepared> prepared;
+        Fixed::Prepared *prepared = nullptr;
         if (!programmable_vertex && !f.transformed && !f.clip_space)
-            prepared = std::make_unique<Fixed::Prepared>(state);
+        {
+            prepared_cache.Reset(state);
+            prepared = &prepared_cache;
+        }
         unsigned texture_stages = 8, texture_transforms = 0;
         if (!state.pixel_shader.tokens)
         {
@@ -1741,11 +1981,12 @@ class Vulkan final : public Gpu::Backend
             const unsigned index = unsigned(raw_index);
             if (indexed)
             {
-                if (vertex_remap[index] != ~0u)
+                if (vertex_epoch[index] == current_epoch)
                 {
                     index_data.push_back(vertex_remap[index]);
                     continue;
                 }
+                vertex_epoch[index] = current_epoch;
                 vertex_remap[index] = unsigned(converted.size());
                 index_data.push_back(unsigned(converted.size()));
             }
@@ -1760,7 +2001,7 @@ class Vulkan final : public Gpu::Backend
                 continue;
             }
             auto v = Fixed::Convert(draw.vertices + size_t(index) * draw.stride, f, state, width, height,
-                                    prepared.get(), texture_stages, texture_transforms);
+                                    prepared, texture_stages, texture_transforms);
             v.point_size = features.largePoints
                                ? std::clamp(v.point_size, properties.limits.pointSizeRange[0],
                                             properties.limits.pointSizeRange[1])
@@ -1889,7 +2130,8 @@ class Vulkan final : public Gpu::Backend
         VkPipeline pipeline = Pipeline(topology, state, glide, packed != nullptr);
         if (!pipeline)
             return;
-        VkDescriptorSet set = BindTextures(state, uniforms);
+        VkDescriptorSet set = BindTextures(
+            state, uniforms, !glide && topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && state.render[156] != 0);
         if (!set)
             return;
         const bool shader_input = !glide && state.vertex_shader.tokens;
@@ -1949,7 +2191,7 @@ class Vulkan final : public Gpu::Backend
     }
     bool ContinueBatch()
     {
-        if (descriptor_sets.size() < 4096)
+        if (descriptor_sets.size() < 256)
             return true;
         const auto saved_target = target, saved_depth = depth;
         Gpu::Surface saved_textures[8];
@@ -2017,8 +2259,27 @@ class Vulkan final : public Gpu::Backend
         VkPipelineStageFlags stage = VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT;
         if (available) { submit.waitSemaphoreCount = 1; submit.pWaitSemaphores = &available; submit.pWaitDstStageMask = &stage; }
         if (finished) { submit.signalSemaphoreCount = 1; submit.pSignalSemaphores = &finished; }
-        if (!Good(vkQueueSubmit(queue, 1, &submit, fence), "submit"))
+        const VkResult submit_result = vkQueueSubmit(queue, 1, &submit, fence);
+        if (submit_result != VK_SUCCESS)
+        {
+            char ctx[256];
+            snprintf(ctx, sizeof ctx,
+                     "submit err=%d avail=%d fin=%d pend=%d rec=%d draws=%llu pipes=%llu descs=%llu tex=%llu live_tex=%zu draw_bufs=%zu upl_bufs=%zu ret=%zu samp=%zu",
+                     submit_result, available != VK_NULL_HANDLE, finished != VK_NULL_HANDLE, pending ? 1 : 0,
+                     recording ? 1 : 0, draw_count, pipeline_count, descriptor_count, texture_uploads,
+                     textures.size(), draws.size(), uploads.size(), retired.size(), samplers.size());
+            LogError("VULKAN", ctx);
+            if (available != VK_NULL_HANDLE && submit_result == VK_ERROR_INITIALIZATION_FAILED)
+            {
+                // Qualcomm Adreno can transiently reject a present submit after mode/size changes.
+                // Rebuild the swapchain instead of permanently latching failed=true.
+                vkQueueWaitIdle(queue);
+                if (desktop) desktop->ReleaseSwapchain();
+                return false;
+            }
+            failed = true;
             return false;
+        }
         pending = true;
         ++submitted;
         return true;
@@ -2043,7 +2304,45 @@ class Vulkan final : public Gpu::Backend
         buffers = std::move(made);
         return true;
     }
-    void Detach() { std::lock_guard<std::recursive_mutex> lock(gpu_mutex); Wait(); desktop.reset(); buffers.reset(); }
+    void Detach() { std::lock_guard<std::recursive_mutex> lock(gpu_mutex); Wait(); desktop.reset(); buffers.reset(); Drop(cpu_image); Drop(cpu_pixels); cpu_width = cpu_height = 0; }
+    void ReleaseSwapchain() { std::lock_guard<std::recursive_mutex> lock(gpu_mutex); Wait(); if (desktop) desktop->ReleaseSwapchain(); }
+    bool IsFailed() const { return failed; }
+    void PruneTextures(size_t max_entries = 512)
+    {
+        if (textures.size() <= max_entries)
+            return;
+        // Called only when idle (after Wait()), with no active command buffer.
+        for (size_t i = 0; i < textures.size();)
+        {
+            auto *t = textures[i].get();
+            bool in_use = false;
+            for (unsigned s = 0; s < 8; ++s)
+                if (textured[s] && bound[s].bits == t->surface.bits &&
+                    bound[s].owner == t->surface.owner && bound[s].handle == t->surface.handle)
+                { in_use = true; break; }
+            if (!t->image.image || (!in_use && i + max_entries / 2 < textures.size()))
+            {
+                TextureKey key{t->surface.owner, t->surface.handle, t->surface.bits};
+                texture_lookup.erase(key);
+                Drop(t->image);
+                textures.erase(textures.begin() + long(i));
+            }
+            else
+                ++i;
+        }
+    }
+    void LogLine(const char *message) const
+    {
+        if (cache_dir.empty()) return;
+        std::error_code ec;
+        std::filesystem::create_directories(cache_dir, ec);
+        const auto log_path = std::filesystem::path(cache_dir) / "vulkan.log";
+        if (FILE *f = fopen(log_path.string().c_str(), "ab"))
+        {
+            fprintf(f, "%s\n", message);
+            fclose(f);
+        }
+    }
     bool CanScanout(const unsigned char *bits) const override
     {
         std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
@@ -2094,6 +2393,88 @@ class Vulkan final : public Gpu::Backend
         return Show(bits, append, canvas_width, canvas_height, [&](VkImageView view, unsigned *maximum) {
                    desktop->Record(command, view, int(maximum[4]), int(maximum[5]), maximum);
                }, desktop->Available(), desktop->Finished()) && desktop->Present();
+    }
+    bool PresentPixels(const unsigned char *bits, int src_w, int src_h, int out_w, int out_h)
+    {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
+        if (!desktop || failed || !bits || src_w <= 0 || src_h <= 0)
+        {
+            static bool logged = false;
+            if (!logged)
+            {
+                char msg[160];
+                snprintf(msg, sizeof msg, "PresentPixels skip desktop=%d failed=%d bits=%p src=%dx%d",
+                         desktop ? 1 : 0, failed ? 1 : 0, (const void *)bits, src_w, src_h);
+                LogLine(msg);
+                logged = true;
+            }
+            return false;
+        }
+        if (recording)
+        {
+            recording = active = false;
+            vkCmdEndRenderPass(command);
+            Barrier(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
+                    VK_IMAGE_ASPECT_COLOR_BIT);
+            staging_current = false;
+            MarkRendered();
+            if (!FinishCommand())
+            {
+                LogLine("PresentPixels FinishCommand(flush) failed");
+                return false;
+            }
+        }
+        if (!Wait())
+        {
+            LogLine("PresentPixels Wait failed");
+            return false;
+        }
+        PruneTextures();
+        if (cpu_width != src_w || cpu_height != src_h || !cpu_image.image)
+        {
+            Drop(cpu_image);
+            Drop(cpu_pixels);
+            cpu_width = cpu_height = 0;
+            if (!MakeImage(cpu_image, src_w, src_h, VK_FORMAT_B8G8R8A8_UNORM,
+                           VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
+                           VK_IMAGE_ASPECT_COLOR_BIT) ||
+                !MakeBuffer(cpu_pixels, VkDeviceSize(src_w) * src_h * 4, VK_BUFFER_USAGE_TRANSFER_SRC_BIT))
+            {
+                LogLine("PresentPixels MakeImage/MakeBuffer failed");
+                return false;
+            }
+            cpu_width = src_w;
+            cpu_height = src_h;
+        }
+        memcpy(cpu_pixels.mapped, bits, size_t(src_w) * src_h * 4);
+        if (!desktop->Acquire(out_w, out_h))
+        {
+            static int acquire_logs = 0;
+            if (acquire_logs++ < 5)
+            {
+                char msg[96];
+                snprintf(msg, sizeof msg, "PresentPixels Acquire(%dx%d) failed", out_w, out_h);
+                LogLine(msg);
+            }
+            return false;
+        }
+        if (!StartCommand())
+        {
+            LogLine("PresentPixels StartCommand failed");
+            return false;
+        }
+        Barrier(cpu_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                VK_IMAGE_ASPECT_COLOR_BIT);
+        VkBufferImageCopy copy{};
+        copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.imageExtent = {unsigned(src_w), unsigned(src_h), 1};
+        vkCmdCopyBufferToImage(command, cpu_pixels.buffer, cpu_image.image,
+                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        Barrier(cpu_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
+                VK_IMAGE_ASPECT_COLOR_BIT);
+        unsigned maximum[] = {255, 255, 255, 0, unsigned(src_w), unsigned(src_h), 0, 0};
+        desktop->Record(command, cpu_image.view, src_w, src_h, maximum);
+        return FinishCommand(desktop->Available(), desktop->Finished()) && desktop->Present();
     }
     bool Draw(const unsigned char *bits, const ScreenArea &area, int canvas_width, int canvas_height, ScreenBuffer &shown)
     {
@@ -2356,7 +2737,9 @@ class Vulkan final : public Gpu::Backend
     std::vector<unsigned char> scratch;
     std::vector<Vertex> converted;
     std::vector<Vertex> flat_vertices;
-    std::vector<unsigned> vertex_remap, index_data;
+    std::vector<unsigned> vertex_remap, vertex_epoch, index_data;
+    unsigned current_epoch = 0;
+    Fixed::Prepared prepared_cache;
 };
 Vulkan *installed = nullptr;
 } // namespace
@@ -2389,6 +2772,7 @@ bool AttachScreen(unsigned width, unsigned height, const unsigned long long *lay
     return backend && backend->AttachScreen(width, height, {layouts, layouts + count});
 }
 void Detach() { if (installed) installed->Detach(); }
+void ReleaseSwapchain() { if (installed) installed->ReleaseSwapchain(); }
 bool CanPresent(const unsigned char *bits)
 {
     return installed && installed->CanScanout(bits);
@@ -2396,6 +2780,18 @@ bool CanPresent(const unsigned char *bits)
 bool Present(const unsigned char *bits, int width, int height, int canvas_width, int canvas_height)
 {
     return installed && installed->Present(bits, width, height, canvas_width, canvas_height);
+}
+bool PresentPixels(const unsigned char *bits, int src_width, int src_height, int out_width, int out_height)
+{
+    return installed && installed->PresentPixels(bits, src_width, src_height, out_width, out_height);
+}
+bool Failed()
+{
+    return installed && installed->IsFailed();
+}
+void Log(const char *message)
+{
+    if (installed && message) installed->LogLine(message);
 }
 bool Draw(const unsigned char *bits, const ScreenArea &area, int canvas_width, int canvas_height, ScreenBuffer &shown)
 {

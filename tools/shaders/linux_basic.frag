@@ -20,7 +20,7 @@ layout(std140,binding=1) uniform Uniforms {
     vec4 fog_color;
     vec4 fog; // start, end, density, table mode
     uvec4 tests; // alpha comparison, reference, enable, specular enable
-    uvec4 flags; // fog enable
+    uvec4 flags; // x: fog enable, y: point sprite enable
     vec4 w_range;
 } u;
 layout(location = 0) out vec4 color;
@@ -186,7 +186,12 @@ vec4 finish_color(vec4 current) {
 
 void texture_stage(int i, inout vec4 current, inout vec2 bump, inout float lum) {
         uint op=STAGE(i).x;uint aop=STAGE(i).y;if(op<=1u&&aop<=1u)return;
-        uint kind=STAGE(i).z&255u;vec4 tex=vec4(1);vec4 t=texcoord[i];
+        uint kind=STAGE(i).z&255u;vec4 tex=vec4(1);
+#ifdef NEO98_POINT_SPRITE
+        vec4 t=vec4(gl_PointCoord,0.0,1.0);
+#else
+        vec4 t=texcoord[i];
+#endif
         if(kind!=0u) {
             vec3 uv=vec3(t.xy,0);uint project=STAGE(i).w;
             if(project>0u&&project<=4u&&t[project-1u]!=0)uv.xy/=t[project-1u];

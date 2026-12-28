@@ -1262,36 +1262,89 @@ int main(int argc, char **argv)
         if (!seamless)
         {
             bool gpu_shown = false;
+            int out_w = width * scale, out_h = height * scale;
+            SDL_GetWindowSize(window, &out_w, &out_h);
+            static int last_mode = -1, last_cw = -1, last_ch = -1, last_ow = -1, last_oh = -1;
+            static const unsigned char *last_scanout = nullptr;
+            const unsigned char *scanout_bits = User::ScanoutBits();
+            int present_mode = 0; // 0=none, 1=scanout, 2=pixels-vk, 3=pixels-sdl, 4=scanout-fail, 5=pixels-vk-fail
 #ifdef NEO98_WITH_VULKAN
-            if (vulkan_desktop && !paused && User::ScanoutBits())
+            if (vulkan_desktop && !paused && scanout_bits)
             {
-                int out_w = width * scale, out_h = height * scale;
-                SDL_GetWindowSize(window, &out_w, &out_h);
-                if (HostVulkan::Present(User::ScanoutBits(), out_w, out_h, width, height))
+                if (HostVulkan::Present(scanout_bits, out_w, out_h, width, height))
                 {
                     gpu_shown = true;
                     vulkan_present_failures = 0;
+                    present_mode = 1;
                 }
-                else if (HostVulkan::CanPresent(User::ScanoutBits()))
+                else if (HostVulkan::CanPresent(scanout_bits))
                 {
+                    present_mode = 4;
                     if (++vulkan_present_failures >= 10)
                     {
+                        HostVulkan::Log("NEO98 Vulkan presentation falls back to CPU image");
                         fprintf(stderr, "NEO98 Vulkan presentation falls back to CPU image\n");
-                        HostVulkan::ReadScanout(User::ScanoutBits());
+                        HostVulkan::ReadScanout(scanout_bits);
                         scanout_enabled = vulkan_desktop = false;
                         User::SetHostScanoutProvider(nullptr, nullptr);
                         HostVulkan::Detach();
                     }
                     else
                     {
-                        HostVulkan::ReadScanout(User::ScanoutBits());
+                        HostVulkan::ReadScanout(scanout_bits);
                     }
                 }
             }
 #endif
             const unsigned char *pixels = reinterpret_cast<const unsigned char *>(session.app->ConsolePixels());
             if (!pixels && !gpu_shown) pixels = User::Pixels();
-            if (!gpu_shown && pixels)
+#ifdef NEO98_WITH_VULKAN
+            if (!gpu_shown && pixels && vulkan_desktop)
+            {
+                if (HostVulkan::PresentPixels(pixels, width, height, out_w, out_h))
+                {
+                    gpu_shown = true;
+                    vulkan_present_failures = 0;
+                    present_mode = 2;
+                }
+                else
+                {
+                    present_mode = 5;
+                    if (HostVulkan::Failed())
+                    {
+                        HostVulkan::Log("NEO98 Vulkan PresentPixels falls back to CPU image (device failed)");
+                        fprintf(stderr, "NEO98 Vulkan PresentPixels falls back to CPU image\n");
+                        if (scanout_bits)
+                            HostVulkan::ReadScanout(scanout_bits);
+                        scanout_enabled = vulkan_desktop = false;
+                        User::SetHostScanoutProvider(nullptr, nullptr);
+                        HostVulkan::Detach();
+                    }
+                }
+            }
+#endif
+            if (!gpu_shown && pixels && !vulkan_desktop)
+            {
+                present_mode = 3;
+            }
+#ifdef NEO98_WITH_VULKAN
+            // Only log non-normal (mode 0/3/4/5) transitions or canvas/window size changes — never per-flip swap pointers.
+            if (present_mode != last_mode || width != last_cw || height != last_ch ||
+                out_w != last_ow || out_h != last_oh ||
+                (present_mode >= 4 && scanout_bits != last_scanout))
+            {
+                char msg[192];
+                snprintf(msg, sizeof msg, "DISPLAY mode=%d canvas=%dx%d win=%dx%d scanout=%p pixels=%p vk=%d paused=%d",
+                         present_mode, width, height, out_w, out_h, (const void *)scanout_bits,
+                         (const void *)pixels, vulkan_desktop ? 1 : 0, paused ? 1 : 0);
+                HostVulkan::Log(msg);
+                last_mode = present_mode;
+                last_cw = width; last_ch = height;
+                last_ow = out_w; last_oh = out_h;
+                last_scanout = scanout_bits;
+            }
+#endif
+            if (!gpu_shown && pixels && !vulkan_desktop)
             {
                 ensure_fallback();
                 if (texture)
