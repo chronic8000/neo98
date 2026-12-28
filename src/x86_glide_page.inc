@@ -501,17 +501,26 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             }
             else if (kind == PageKindInfo)
             {
-                char info[480];
+                char info[512];
+                const int aniso = setting("NEO98_ANISOTROPY");
+                const int lod = setting("NEO98_LOD_BIAS");
+                const int gam = setting("NEO98_GAMMA");
+                const bool ff = setting("NEO98_D3D_PROFILE") > 0;
                 snprintf(info, sizeof info,
                          "Driver: Neo98 3D Display Driver (GLIDEPAG / NEO98DX)\r\n"
-                         "Backend: %s\r\n\r\n"
+                         "Backend: %s\r\n"
+                         "Max Point Size: %.0f px | Anisotropy: %s | LOD: %.1f\r\n"
+                         "Profile: %s | Gamma: %.2f\r\n\r\n"
                          "Supported 3D APIs:\r\n"
                          "  - DirectDraw & Direct3D 5 / 6 / 7 / 8 / 9\r\n"
                          "  - OpenGL (NEO98GL32.DLL)\r\n"
-                         "  - 3dfx Glide 2.x (GLIDE2X.DLL)\r\n\r\n"
-                         "Registry Key:\r\n"
-                         "  HKLM\\System\\CurrentControlSet\\Services\\3Dfx\\Device0\\glide",
-                         gpu_backend ? gpu_backend->Name() : "Software / None");
+                         "  - 3dfx Glide 2.x (GLIDE2X.DLL)",
+                         gpu_backend ? gpu_backend->Name() : "Software / None",
+                         gpu_backend ? gpu_backend->MaxPointSize() : 1.0f,
+                         aniso > 1 ? (aniso == 16 ? "16x" : aniso == 8 ? "8x" : aniso == 4 ? "4x" : "2x") : "Auto",
+                         float(lod) / 10.0f,
+                         ff ? "Fixed-function (GF2 MX)" : "PS 1.4 / VS 1.1",
+                         float(gam > 0 ? gam : 100) / 100.0f);
                 PutString(text, info);
                 const unsigned st_args[] = {item(IdInfoText), text};
                 Api("SetWindowTextA", st_args);
@@ -594,6 +603,7 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                         {
                             gpu_backend->SetSamplerOverrides(unsigned(aniso_val), float(lod_val) / 10.0f);
                             gpu_backend->SetShaderProfile(pi > 0);
+                            gpu_backend->SetFpsOsd(send(item(IdFpsOsd), BmGetCheck, 0, 0) == 1);
                         }
                         const unsigned close[] = {key};
                         Api("RegCloseKey", close);

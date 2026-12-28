@@ -355,6 +355,8 @@ class Backend
     virtual void SetSamplerOverrides(unsigned /*anisotropy*/, float /*lod_bias*/) {}
     virtual void SetColorAdjustment(float /*gamma*/, float /*brightness*/, float /*contrast*/) {}
     virtual void SetShaderProfile(bool /*fixed_function_only*/) {}
+    virtual void SetFpsOsd(bool /*enabled*/) {}
+    virtual bool FpsOsd() const { return false; }
     // One batch on one render target, with or without a depth surface. Begin
     // brings the guest's bytes of the target in; End closes the logical batch.
     // Backends may retain GPU work across batches until Sync makes it visible

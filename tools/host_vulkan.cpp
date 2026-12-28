@@ -99,6 +99,7 @@ class Vulkan final : public Gpu::Backend
     float override_lod_bias = 0.0f;
     float color_gamma = 1.0f, color_brightness = 0.0f, color_contrast = 1.0f;
     bool fixed_function_only = false;
+    bool fps_osd = false;
     struct CachedColor
     {
         Image image;
@@ -1692,6 +1693,19 @@ class Vulkan final : public Gpu::Backend
         std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
         fixed_function_only = ff_only;
     }
+    void SetFpsOsd(bool enabled) override
+    {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
+        fps_osd = enabled;
+    }
+    bool FpsOsd() const override
+    {
+        static const bool env_osd = []() {
+            const char *e = getenv("NEO98_FPS_OSD");
+            return e && atoi(e) > 0;
+        }();
+        return fps_osd || env_osd;
+    }
     bool Glide() const override { return !getenv("NEO98_NO_GLIDE"); }
     bool Begin(const Gpu::Surface &surface, const Gpu::Surface *z) override
     {
@@ -2823,6 +2837,10 @@ bool PresentPixels(const unsigned char *bits, int src_width, int src_height, int
 bool Failed()
 {
     return installed && installed->IsFailed();
+}
+bool FpsOsd()
+{
+    return installed && installed->FpsOsd();
 }
 void Log(const char *message)
 {
