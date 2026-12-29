@@ -51,6 +51,42 @@ struct GlideUniforms
     float fog_table[64] = {};
 };
 static_assert(sizeof(GlideUniforms) == 512);
+struct TnlLight
+{
+    float pos[4] = {};      // view-space pos, w = type (1=point, 2=spot, 3=dir)
+    float dir[4] = {};      // view-space normalized dir, w = range
+    float diffuse[4] = {};
+    float ambient[4] = {};
+    float specular[4] = {};
+    float atten[4] = {};    // att0, att1, att2, falloff
+    float cone[4] = {};     // cos_outer, cos_inner, 0, 0
+};
+struct TnlUniforms
+{
+    float worldview[16] = {};
+    float normal_mat[16] = {};
+    float projection[16] = {};
+    float tex_mat[4][16] = {};
+    float mat_diffuse[4] = {};
+    float mat_ambient[4] = {};
+    float mat_specular[4] = {};
+    float mat_emissive[4] = {}; // w = power
+    float global_ambient[4] = {};
+    float fog[4] = {};          // start, end, density, mode
+    float viewport[4] = {};     // vw, vh, 0, 0
+    unsigned flags[4] = {};
+    unsigned tex_gen[4] = {};
+    TnlLight lights[8];
+};
+static_assert(sizeof(TnlUniforms) == 1488);
+static bool GpuTnlEnabled()
+{
+    static const bool enabled = [] {
+        const char *e = getenv("NEO98_GPU_TNL");
+        return !(e && *e == '0');
+    }();
+    return enabled;
+}
 struct Buffer
 {
     VkBuffer buffer = VK_NULL_HANDLE;
@@ -93,6 +129,7 @@ class Vulkan final : public Gpu::Backend
     VkCommandBuffer command = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkShaderModule clip_vertex = VK_NULL_HANDLE;
+    VkShaderModule tnl_vertex = VK_NULL_HANDLE;
     VkShaderModule vertex = VK_NULL_HANDLE, fragment = VK_NULL_HANDLE;
     VkShaderModule glide_vertex = VK_NULL_HANDLE, glide_fragment = VK_NULL_HANDLE;
     VkShaderModule w_fragment = VK_NULL_HANDLE, point_fragment = VK_NULL_HANDLE;
@@ -1015,14 +1052,15 @@ class Vulkan final : public Gpu::Backend
         programs.emplace(std::move(key), std::make_pair(module, id));
         return module;
     }
-    VkPipeline Pipeline(VkPrimitiveTopology topology, const Gpu::State &state, bool glide = false, bool packed = false)
+    VkPipeline Pipeline(VkPrimitiveTopology topology, const Gpu::State &state, bool glide = false,
+                        bool packed = false, unsigned tnl_fvf = 0)
     {
         std::array<unsigned, 29 + FixedConstants> key = {unsigned(topology), unsigned(has_depth)};
         key[24] = glide;
         const bool flat = state.render[9] == 1;
         key[27] = flat;
-        key[28 + FixedConstants] = packed;
-        VkShaderModule vs = glide ? glide_vertex : packed ? clip_vertex : flat ? flat_vertex : vertex;
+        key[28 + FixedConstants] = tnl_fvf ? (2u | (tnl_fvf << 2)) : unsigned(packed);
+        VkShaderModule vs = glide ? glide_vertex : tnl_fvf ? tnl_vertex : packed ? clip_vertex : flat ? flat_vertex : vertex;
         const bool point_sprite = !glide && !state.pixel_shader.tokens &&
                                   topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && state.render[156] != 0;
         key[24] = unsigned(glide) | (point_sprite ? 2u : 0u);
@@ -1103,10 +1141,22 @@ class Vulkan final : public Gpu::Backend
             attrs[3] = {3,0,VK_FORMAT_R32G32B32A32_SFLOAT,24};
             attrs[4] = {4,0,VK_FORMAT_R32G32B32A32_SFLOAT,40};
         }
+        if (tnl_fvf)
+        {
+            const auto tl = Gpu::VertexLayout::Of(tnl_fvf);
+            binding.stride = tl.stride;
+            attrs[0] = {0, 0, VK_FORMAT_R32G32B32_SFLOAT, 0};
+            attrs[1] = {1, 0, VK_FORMAT_R32G32B32_SFLOAT, tl.normal >= 0 ? unsigned(tl.normal) : 0u};
+            attrs[2] = {2, 0, VK_FORMAT_R8G8B8A8_UNORM, tl.diffuse >= 0 ? unsigned(tl.diffuse) : 0u};
+            attrs[3] = {3, 0, VK_FORMAT_R8G8B8A8_UNORM, tl.specular >= 0 ? unsigned(tl.specular) : 0u};
+            for (unsigned i = 0; i < 4; ++i)
+                attrs[4 + i] = {4 + i, 0, VK_FORMAT_R32G32_SFLOAT,
+                                (i < tl.texture_sets && tl.texture[i] >= 0) ? unsigned(tl.texture[i]) : 0u};
+        }
         VkPipelineVertexInputStateCreateInfo input{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
         input.vertexBindingDescriptionCount = 1;
         input.pVertexBindingDescriptions = &binding;
-        input.vertexAttributeDescriptionCount = packed ? 5 : programmable_vertex ? 16 : 14;
+        input.vertexAttributeDescriptionCount = tnl_fvf ? 8 : packed ? 5 : programmable_vertex ? 16 : 14;
         input.pVertexAttributeDescriptions = attrs;
         VkPipelineInputAssemblyStateCreateInfo assembly{
             VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -1368,7 +1418,7 @@ class Vulkan final : public Gpu::Backend
         return entry;
     }
     VkDescriptorSet BindTextures(const Gpu::State &state, const GlideUniforms *glide = nullptr,
-                                 bool point_sprite = false)
+                                 bool point_sprite = false, const TnlUniforms *tnl = nullptr)
     {
         RenderProfile::Scope profile(RenderProfile::GpuBindings);
         static unsigned white = 0xffffffff;
@@ -1456,7 +1506,7 @@ class Vulkan final : public Gpu::Backend
         auto append = [&](const void *data, size_t size)
         { key.append(static_cast<const char *>(data), size); };
         const unsigned kind[] = {unsigned(glide != nullptr), unsigned(state.vertex_shader.tokens != nullptr),
-                                 unsigned(state.pixel_shader.tokens != nullptr)};
+                                 unsigned(state.pixel_shader.tokens != nullptr), unsigned(tnl != nullptr)};
         append(kind, sizeof kind);
         for (unsigned i = 0; i < 8; ++i)
         {
@@ -1465,6 +1515,8 @@ class Vulkan final : public Gpu::Backend
             append(&volumes[i].imageView, sizeof volumes[i].imageView);
         }
         append(glide ? static_cast<const void *>(glide) : &u, uniform_size);
+        if (tnl)
+            append(tnl, sizeof *tnl);
         if (!glide && state.vertex_shader.tokens)
         {
             append(state.vs_constants, sizeof state.vs_constants);
@@ -1514,6 +1566,21 @@ class Vulkan final : public Gpu::Backend
         writes[2].descriptorCount = 8;
         writes[2].pImageInfo = volumes;
         vkUpdateDescriptorSets(device, 3, writes, 0, nullptr);
+        if (tnl)
+        {
+            Buffer *storage = Acquire(uploads, upload_at, sizeof *tnl, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT);
+            if (!storage)
+                return VK_NULL_HANDLE;
+            memcpy(storage->mapped, tnl, sizeof *tnl);
+            VkDescriptorBufferInfo info{storage->buffer, 0, sizeof *tnl};
+            VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            write.dstSet = set;
+            write.dstBinding = 2;
+            write.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
+            write.descriptorCount = 1;
+            write.pBufferInfo = &info;
+            vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
+        }
         if (!glide && (state.vertex_shader.tokens || state.pixel_shader.tokens))
         {
             for (unsigned stage = 0; stage < 2; ++stage)
@@ -1602,6 +1669,7 @@ class Vulkan final : public Gpu::Backend
             if (descriptors)
                 vkDestroyDescriptorSetLayout(device, descriptors, nullptr);
             if (clip_vertex) vkDestroyShaderModule(device, clip_vertex, nullptr);
+            if (tnl_vertex) vkDestroyShaderModule(device, tnl_vertex, nullptr);
             if (vertex)
                 vkDestroyShaderModule(device, vertex, nullptr);
             if (fragment)
@@ -1895,6 +1963,9 @@ class Vulkan final : public Gpu::Backend
         si.codeSize = sizeof Vulkan_clip_vert;
         si.pCode = Vulkan_clip_vert;
         if (!Good(vkCreateShaderModule(device, &si, nullptr, &clip_vertex), "clip vertex shader")) return false;
+        si.codeSize = sizeof Vulkan_tnl_vert;
+        si.pCode = Vulkan_tnl_vert;
+        if (!Good(vkCreateShaderModule(device, &si, nullptr, &tnl_vertex), "T&L vertex shader")) return false;
         si.codeSize = sizeof Vulkan_vert;
         si.pCode = Vulkan_vert;
         if (!Good(vkCreateShaderModule(device, &si, nullptr, &vertex), "vertex shader"))
@@ -2395,6 +2466,109 @@ class Vulkan final : public Gpu::Backend
             RenderVertices(topology, state, draw.indices != nullptr, false, nullptr, &draw, count);
             return;
         }
+        // GPU Fixed-Function T&L fast path (NEO98_GPU_TNL=0 to force CPU Fixed::Convert).
+        if (GpuTnlEnabled() && tnl_vertex && !programmable_vertex && !state.pixel_shader.tokens &&
+            !f.transformed && !f.clip_space && f.weights == 0 && !f.last_beta_ubyte4 &&
+            draw.stride == f.stride && draw.vertex_count <= 1000000 &&
+            !state.render[136] && state.render[9] != 1 &&
+            draw.primitive != Gpu::PointList && f.texture_sets <= 4)
+        {
+            bool tnl_ok = true;
+            for (unsigned ts = 0; ts < f.texture_sets; ++ts)
+                if (f.texture_size[ts] != 2) { tnl_ok = false; break; }
+            unsigned tex_stages = 0;
+            while (tex_stages < 8 && (state.stage[tex_stages][1] > 1 || state.stage[tex_stages][4] > 1)) ++tex_stages;
+            if (tex_stages > 4) tnl_ok = false;
+            unsigned light_count = 0;
+            unsigned light_idx[8] = {};
+            if (tnl_ok && state.render[137])
+            {
+                for (unsigned li = 0; li < Gpu::State::Lights; ++li)
+                {
+                    const auto &l = state.lights[li];
+                    if (!l.enabled || l.type < 1 || l.type > 3) continue;
+                    if (light_count >= 8) { tnl_ok = false; break; }
+                    light_idx[light_count++] = li;
+                }
+            }
+            if (tnl_ok)
+            {
+                for (unsigned i = 0; draw.indices && i < count; ++i)
+                    if (uint64_t(draw.indices[i]) + draw.base_vertex >= draw.vertex_count) return;
+                TnlUniforms tu{};
+                Fixed::Multiply(state.world[0], state.view, tu.worldview);
+                for (unsigned axis = 0; axis < 3; ++axis)
+                {
+                    Fixed::Vec basis;
+                    basis[axis] = 1.0f;
+                    Fixed::Vec n = Fixed::TransformNormal(basis, tu.worldview);
+                    for (unsigned j = 0; j < 3; ++j)
+                        tu.normal_mat[axis * 4 + j] = n[j];
+                }
+                memcpy(tu.projection, state.projection, 64);
+                for (unsigned s = 0; s < tex_stages; ++s)
+                {
+                    memcpy(tu.tex_mat[s], state.texture[s], 64);
+                    const unsigned idx = state.stage[s][11];
+                    unsigned xform = 0;
+                    if (state.stage[s][24] & 255)
+                        for (unsigned k = 0; k < 16; ++k)
+                            if (state.texture[s][k] != (k % 5 == 0 ? 1.0f : 0.0f)) { xform = 1; break; }
+                    tu.tex_gen[s] = (idx >> 16) | ((idx & 7u) << 8) | (xform << 16);
+                }
+                memcpy(tu.mat_diffuse, state.material.diffuse, 16);
+                memcpy(tu.mat_ambient, state.material.ambient, 16);
+                memcpy(tu.mat_specular, state.material.specular, 16);
+                memcpy(tu.mat_emissive, state.material.emissive, 12);
+                tu.mat_emissive[3] = state.material.power;
+                const auto ga = Fixed::Color(state.render[139]);
+                memcpy(tu.global_ambient, ga.v, 16);
+                tu.fog[0] = Fixed::Float(state.render[36]);
+                tu.fog[1] = Fixed::Float(state.render[37]);
+                tu.fog[2] = Fixed::Float(state.render[38]);
+                tu.fog[3] = float(state.render[35] ? 0u : state.render[140]);
+                tu.viewport[0] = float(state.viewport_width ? state.viewport_width : width);
+                tu.viewport[1] = float(state.viewport_height ? state.viewport_height : height);
+                const bool w_depth = (state.projection[15] == 0.0f && state.projection[11] != 0.0f);
+                tu.flags[0] = (state.render[137] ? 1u : 0u) |
+                              (state.render[141] ? 2u : 0u) |
+                              (state.render[142] ? 4u : 0u) |
+                              (state.render[143] ? 8u : 0u) |
+                              (state.render[29] ? 16u : 0u) |
+                              (state.render[48] ? 32u : 0u) |
+                              (f.normal >= 0 ? 64u : 0u) |
+                              (f.diffuse >= 0 ? 128u : 0u) |
+                              (f.specular >= 0 ? 256u : 0u) |
+                              (w_depth ? 512u : 0u);
+                tu.flags[1] = light_count;
+                tu.flags[2] = (state.render[145] & 15u) |
+                              ((state.render[147] & 15u) << 4) |
+                              ((state.render[146] & 15u) << 8) |
+                              ((state.render[148] & 15u) << 12) |
+                              ((state.render[28] ? 1u : 0u) << 16) |
+                              ((tex_stages & 15u) << 20);
+                for (unsigned i = 0; i < light_count; ++i)
+                {
+                    const auto &l = state.lights[light_idx[i]];
+                    auto &tl = tu.lights[i];
+                    Fixed::Vec lp = {{l.position[0], l.position[1], l.position[2], 1.0f}}, ld;
+                    memcpy(ld.v, l.direction, 12);
+                    const Fixed::Vec vp = Fixed::Transform(lp, state.view);
+                    const Fixed::Vec vd = Fixed::Normal(Fixed::Transform(ld, state.view));
+                    tl.pos[0] = vp[0]; tl.pos[1] = vp[1]; tl.pos[2] = vp[2]; tl.pos[3] = float(l.type);
+                    tl.dir[0] = vd[0]; tl.dir[1] = vd[1]; tl.dir[2] = vd[2]; tl.dir[3] = l.range;
+                    memcpy(tl.diffuse, l.diffuse, 16);
+                    memcpy(tl.ambient, l.ambient, 16);
+                    memcpy(tl.specular, l.specular, 16);
+                    tl.atten[0] = l.attenuation[0]; tl.atten[1] = l.attenuation[1];
+                    tl.atten[2] = l.attenuation[2]; tl.atten[3] = l.falloff;
+                    tl.cone[0] = std::cos(l.phi * 0.5f);
+                    tl.cone[1] = std::cos(l.theta * 0.5f);
+                }
+                RenderVertices(topology, state, draw.indices != nullptr, false, nullptr, &draw, count, &tu);
+                return;
+            }
+        }
         converted.clear();
         converted.reserve(count);
         shader_vertices.clear();
@@ -2534,7 +2708,8 @@ class Vulkan final : public Gpu::Backend
     }
     void RenderVertices(VkPrimitiveTopology topology, const Gpu::State &state, bool indexed = false,
                         bool glide = false, const GlideUniforms *uniforms = nullptr,
-                        const Gpu::Draw *packed = nullptr, unsigned packed_count = 0)
+                        const Gpu::Draw *packed = nullptr, unsigned packed_count = 0,
+                        const TnlUniforms *tnl = nullptr)
     {
         // Lavapipe can discard clipped triangle-list primitives and corrupt
         // their interpolants. Clip fixed-function lists on the CPU on that
@@ -2606,11 +2781,11 @@ class Vulkan final : public Gpu::Backend
             indexed = false;
             if (converted.empty()) return;
         }
-        VkPipeline pipeline = Pipeline(topology, state, glide, packed != nullptr);
+        VkPipeline pipeline = Pipeline(topology, state, glide, packed != nullptr && !tnl, tnl ? packed->fvf : 0u);
         if (!pipeline)
             return;
         VkDescriptorSet set = BindTextures(
-            state, uniforms, !glide && topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && state.render[156] != 0);
+            state, uniforms, !glide && topology == VK_PRIMITIVE_TOPOLOGY_POINT_LIST && state.render[156] != 0, tnl);
         if (!set)
             return;
         const bool shader_input = !glide && state.vertex_shader.tokens;
