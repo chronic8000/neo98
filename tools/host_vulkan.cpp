@@ -201,6 +201,7 @@ class Vulkan final : public Gpu::Backend
     std::chrono::steady_clock::time_point last_cache_save{};
     unsigned long long submitted = 0, draw_count = 0, pipeline_count = 0, texture_uploads = 0, readbacks = 0,
                        descriptor_count = 0;
+    unsigned consecutive_submit_init_failures = 0;
 
     static bool CacheEnabled()
     {
@@ -774,7 +775,11 @@ class Vulkan final : public Gpu::Backend
     }
     bool StartCommand()
     {
-        if (!Wait() || !Good(vkResetCommandBuffer(command, 0), "command reset") ||
+        if (!Wait())
+            return false;
+        if (submitted && (submitted & 1023) == 0 && !Good(vkResetCommandPool(device, pool, 0), "command pool reset"))
+            return false;
+        if (!Good(vkResetCommandBuffer(command, 0), "command reset") ||
             !Good(vkResetFences(device, 1, &fence), "fence reset"))
             return false;
         VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -2482,17 +2487,21 @@ class Vulkan final : public Gpu::Backend
                      recording ? 1 : 0, draw_count, pipeline_count, descriptor_count, texture_uploads,
                      textures.size(), draws.size(), uploads.size(), retired.size(), samplers.size());
             LogError("VULKAN", ctx);
-            if (available != VK_NULL_HANDLE && submit_result == VK_ERROR_INITIALIZATION_FAILED)
+            if (submit_result == VK_ERROR_INITIALIZATION_FAILED && consecutive_submit_init_failures < 8)
             {
-                // Qualcomm Adreno can transiently reject a present submit after mode/size changes.
-                // Rebuild the swapchain instead of permanently latching failed=true.
+                // Qualcomm Adreno X1-85 can transiently return -3 on both present and flush submits.
+                // Reset the idle pool (and swapchain on present) instead of permanently latching failed=true.
+                ++consecutive_submit_init_failures;
                 vkQueueWaitIdle(queue);
-                if (desktop) desktop->ReleaseSwapchain();
+                vkResetCommandPool(device, pool, 0);
+                pending = false;
+                if (available != VK_NULL_HANDLE && desktop) desktop->ReleaseSwapchain();
                 return false;
             }
             failed = true;
             return false;
         }
+        consecutive_submit_init_failures = 0;
         pending = true;
         ++submitted;
         return true;
