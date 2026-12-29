@@ -357,6 +357,11 @@ class Backend
     virtual void SetShaderProfile(bool /*fixed_function_only*/) {}
     virtual void SetFpsOsd(bool /*enabled*/) {}
     virtual bool FpsOsd() const { return false; }
+    // Multi-GPU / Vulkan adapter enumeration and next-launch preference.
+    virtual unsigned AdapterCount() const { return 1; }
+    virtual const char *AdapterName(unsigned index) const { return index == 0 ? Name() : ""; }
+    virtual const char *PreferredAdapter() const { return ""; }
+    virtual void SetPreferredAdapter(const char * /*name*/) {}
     // One batch on one render target, with or without a depth surface. Begin
     // brings the guest's bytes of the target in; End closes the logical batch.
     // Backends may retain GPU work across batches until Sync makes it visible

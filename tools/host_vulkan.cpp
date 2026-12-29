@@ -197,12 +197,57 @@ class Vulkan final : public Gpu::Backend
     char name[320] = {};
     std::string cache_dir;
     bool cache_enabled = false;
+    std::vector<std::string> adapter_names;
+    std::string preferred_adapter;
     unsigned long long saved_pipeline_count = 0;
     std::chrono::steady_clock::time_point last_cache_save{};
     unsigned long long submitted = 0, draw_count = 0, pipeline_count = 0, texture_uploads = 0, readbacks = 0,
                        descriptor_count = 0;
     unsigned consecutive_submit_init_failures = 0;
 
+    static std::filesystem::path PreferredDeviceConfigPath()
+    {
+#ifdef _WIN32
+        if (const char *local = getenv("LOCALAPPDATA"); local && *local)
+            return std::filesystem::path(local) / "Neo98" / "vulkan-device.txt";
+        return "build\\vulkan-device.txt";
+#else
+        if (const char *xdg = getenv("XDG_CONFIG_HOME"); xdg && *xdg)
+            return std::filesystem::path(xdg) / "neo98" / "vulkan-device.txt";
+        if (const char *home = getenv("HOME"); home && *home)
+            return std::filesystem::path(home) / ".config" / "neo98" / "vulkan-device.txt";
+        return "";
+#endif
+    }
+    static std::string LoadPreferredDeviceFromDisk()
+    {
+        const auto path = PreferredDeviceConfigPath();
+        if (path.empty()) return "";
+        std::vector<unsigned char> bytes;
+        if (!ReadBinaryFile(path, bytes)) return "";
+        std::string text(reinterpret_cast<const char *>(bytes.data()), bytes.size());
+        while (!text.empty() && (text.back() == '\n' || text.back() == '\r' || text.back() == ' ' || text.back() == '\t'))
+            text.pop_back();
+        return text;
+    }
+    unsigned AdapterCount() const override { return unsigned(adapter_names.size()); }
+    const char *AdapterName(unsigned index) const override
+    {
+        return index < adapter_names.size() ? adapter_names[index].c_str() : "";
+    }
+    const char *PreferredAdapter() const override { return preferred_adapter.c_str(); }
+    void SetPreferredAdapter(const char *adapter) override
+    {
+        std::lock_guard<std::recursive_mutex> lock(gpu_mutex);
+        preferred_adapter = adapter ? adapter : "";
+        const auto path = PreferredDeviceConfigPath();
+        if (path.empty()) return;
+        std::error_code ec;
+        if (preferred_adapter.empty())
+            std::filesystem::remove(path, ec);
+        else
+            WriteBinaryFileAtomic(path, preferred_adapter.data(), preferred_adapter.size());
+    }
     static bool CacheEnabled()
     {
         const char *env = getenv("NEO98_VULKAN_CACHE");
@@ -1588,21 +1633,26 @@ class Vulkan final : public Gpu::Backend
         vkEnumeratePhysicalDevices(instance, &count, nullptr);
         std::vector<VkPhysicalDevice> devices(count);
         vkEnumeratePhysicalDevices(instance, &count, devices.data());
-        const char *wanted_device = getenv("NEO98_VULKAN_DEVICE");
+        preferred_adapter = LoadPreferredDeviceFromDisk();
+        const char *env_device = getenv("NEO98_VULKAN_DEVICE");
+        const std::string wanted_device = (env_device && *env_device) ? env_device : preferred_adapter;
+        adapter_names.clear();
+        struct CandidateInfo
+        {
+            VkPhysicalDevice dev = VK_NULL_HANDLE;
+            unsigned family = 0;
+            VkPhysicalDeviceFeatures feats{};
+            VkPhysicalDeviceProperties props{};
+            std::string name;
+        };
+        std::vector<CandidateInfo> eligible;
         for (auto candidate : devices)
         {
-            if (wanted_device && *wanted_device)
-            {
-                VkPhysicalDeviceProperties p{};
-                vkGetPhysicalDeviceProperties(candidate, &p);
-                if (!strstr(p.deviceName, wanted_device))
-                    continue;
-            }
-            VkPhysicalDeviceFeatures f;
+            VkPhysicalDeviceFeatures f{};
             vkGetPhysicalDeviceFeatures(candidate, &f);
             if (!f.shaderClipDistance)
                 continue;
-            VkFormatProperties format;
+            VkFormatProperties format{};
             vkGetPhysicalDeviceFormatProperties(candidate, VK_FORMAT_D32_SFLOAT_S8_UINT, &format);
             if (!(format.optimalTilingFeatures & VK_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT_BIT))
                 continue;
@@ -1610,18 +1660,51 @@ class Vulkan final : public Gpu::Backend
             vkGetPhysicalDeviceQueueFamilyProperties(candidate, &queues, nullptr);
             std::vector<VkQueueFamilyProperties> families(queues);
             vkGetPhysicalDeviceQueueFamilyProperties(candidate, &queues, families.data());
-            for (unsigned i = 0; i < queues && !physical; ++i)
-                if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT)
+            unsigned gfx = ~0u;
+            for (unsigned i = 0; i < queues; ++i)
+                if (families[i].queueFlags & VK_QUEUE_GRAPHICS_BIT) { gfx = i; break; }
+            if (gfx == ~0u)
+                continue;
+            VkPhysicalDeviceProperties p{};
+            vkGetPhysicalDeviceProperties(candidate, &p);
+            adapter_names.emplace_back(p.deviceName);
+            eligible.push_back({candidate, gfx, f, p, p.deviceName});
+        }
+        int chosen = -1;
+        if (!wanted_device.empty())
+        {
+            for (size_t i = 0; i < eligible.size(); ++i)
+                if (eligible[i].name.find(wanted_device) != std::string::npos) { chosen = int(i); break; }
+        }
+        if (chosen < 0)
+        {
+            // Auto mode: prefer discrete GPU (NVIDIA/AMD/Intel Arc), then integrated, then virtual, then CPU.
+            auto rank = [](VkPhysicalDeviceType t) {
+                switch (t)
                 {
-                    physical = candidate;
-                    family = i;
-                    features.shaderClipDistance = VK_TRUE;
-                    features.fillModeNonSolid = f.fillModeNonSolid;
-                    features.largePoints = f.largePoints;
-                    features.samplerAnisotropy = f.samplerAnisotropy;
+                case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 4;
+                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 3;
+                case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 2;
+                case VK_PHYSICAL_DEVICE_TYPE_OTHER: return 1;
+                default: return 0;
                 }
-            if (physical)
-                break;
+            };
+            int best_rank = -1;
+            for (size_t i = 0; i < eligible.size(); ++i)
+            {
+                const int r = rank(eligible[i].props.deviceType);
+                if (r > best_rank) { best_rank = r; chosen = int(i); }
+            }
+        }
+        if (chosen >= 0)
+        {
+            const auto &c = eligible[size_t(chosen)];
+            physical = c.dev;
+            family = c.family;
+            features.shaderClipDistance = VK_TRUE;
+            features.fillModeNonSolid = c.feats.fillModeNonSolid;
+            features.largePoints = c.feats.largePoints;
+            features.samplerAnisotropy = c.feats.samplerAnisotropy;
         }
         if (!physical)
             return false;

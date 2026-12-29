@@ -54,7 +54,7 @@ constexpr unsigned PageEntryBase = 0x1000;
 constexpr unsigned IdScale = 101, IdSmooth = 102, IdAniso = 103, IdLodBias = 104, IdProfile = 105, IdFpsOsd = 106;
 constexpr unsigned IdSplash = 107, IdReset = 108, IdDefaults = 109, IdGlideEnable = 110, IdMiniGlEnable = 111;
 constexpr unsigned IdGamma = 201, IdBrightness = 202, IdContrast = 203, IdColorDefaults = 204;
-constexpr unsigned IdInfoText = 301;
+constexpr unsigned IdInfoText = 301, IdAdapter = 302;
 constexpr unsigned WmPaint = 0x000f, WmInitDialog = 0x0110, WmCommand = 0x0111, WmNotify = 0x004e;
 constexpr unsigned CbAddString = 0x143, CbGetCurSel = 0x147, CbSetCurSel = 0x14e;
 constexpr unsigned BmGetCheck = 0xf0, BmSetCheck = 0xf1;
@@ -161,17 +161,20 @@ std::vector<unsigned char> GlideInfoTemplate()
     TemplateWriter t;
     t.Long(0x48c00040u);
     t.Long(0);
-    t.Word(3); // items
+    t.Word(6); // items
     t.Word(0); t.Word(0); t.Word(246); t.Word(216);
     t.Word(0); t.Word(0);
     t.Text("3D Info");
     t.Word(8);
     t.Text("MS Sans Serif");
-    constexpr unsigned Button = 0x80, Static = 0x82;
+    constexpr unsigned Button = 0x80, Static = 0x82, Combo = 0x85;
     t.Item(0x0, 128, 7, 111, 28, 0xffff, Static,
            "Neo98 Hardware Display Driver and 3D acceleration status.");
-    t.Item(0x7, 7, 42, 232, 152, 0xffff, Button, "Adapter and Driver Information");
-    t.Item(0x0, 16, 58, 214, 126, IdInfoText, Static, "");
+    t.Item(0x7, 7, 40, 232, 112, 0xffff, Button, "Adapter and Driver Information");
+    t.Item(0x0, 16, 54, 214, 92, IdInfoText, Static, "");
+    t.Item(0x7, 7, 156, 232, 46, 0xffff, Button, "Preferred GPU / Vulkan Adapter (next launch)");
+    t.Item(0x00210003u, 14, 170, 216, 100, IdAdapter, Combo, "");
+    t.Item(0x0, 14, 188, 216, 10, 0xffff, Static, "Auto prefers a dedicated GPU (NVIDIA / AMD / Intel Arc).");
     return t.bytes;
 }
 } // namespace
@@ -534,6 +537,21 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                 PutString(text, info);
                 const unsigned st_args[] = {item(IdInfoText), text};
                 Api("SetWindowTextA", st_args);
+                const unsigned combo = item(IdAdapter);
+                PutString(text, "Auto (prefer dedicated GPU)");
+                send(combo, CbAddString, 0, text);
+                const unsigned count = gpu_backend ? gpu_backend->AdapterCount() : 0;
+                const char *pref = gpu_backend ? gpu_backend->PreferredAdapter() : "";
+                unsigned sel = 0;
+                for (unsigned i = 0; i < count; ++i)
+                {
+                    const char *aname = gpu_backend->AdapterName(i);
+                    PutString(text, aname);
+                    send(combo, CbAddString, 0, text);
+                    if (pref && *pref && strstr(aname, pref))
+                        sel = i + 1;
+                }
+                send(combo, CbSetCurSel, sel, 0);
             }
             Free(text);
             return 1;
@@ -570,7 +588,7 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                 return 0;
             }
             const bool combo_changed = (id == IdScale || id == IdAniso || id == IdLodBias || id == IdProfile ||
-                                        id == IdGamma || id == IdBrightness || id == IdContrast) && code == 1;
+                                        id == IdGamma || id == IdBrightness || id == IdContrast || id == IdAdapter) && code == 1;
             const bool check_changed = (id == IdSmooth || id == IdFpsOsd || id == IdSplash ||
                                         id == IdGlideEnable || id == IdMiniGlEnable) && code == 0;
             if (combo_changed || check_changed)
@@ -645,6 +663,29 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                         gpu_backend->SetColorAdjustment(float(g_val) / 100.0f, float(b_val) / 100.0f, float(c_val) / 100.0f);
                     const unsigned close[] = {key};
                     Api("RegCloseKey", close);
+                }
+            }
+            else if (kind == PageKindInfo && gpu_backend)
+            {
+                const int sel = int(send(item(IdAdapter), CbGetCurSel, 0, 0));
+                const char *chosen = sel > 0 && unsigned(sel - 1) < gpu_backend->AdapterCount()
+                    ? gpu_backend->AdapterName(unsigned(sel - 1))
+                    : "";
+                gpu_backend->SetPreferredAdapter(chosen);
+                if (text)
+                {
+                    PutString(text, "System\\CurrentControlSet\\Services\\3Dfx\\Device0\\glide");
+                    const unsigned create[] = {0x80000002u, text, 0, 0, 0, 0xf003f, 0, text + 400, text + 404};
+                    if (!Api("RegCreateKeyExA", create))
+                    {
+                        const unsigned key = Read32(text + 400);
+                        PutString(text + 300, "NEO98_VULKAN_DEVICE");
+                        PutString(text + 340, chosen);
+                        const unsigned args[] = {key, text + 300, 0, 1, text + 340, unsigned(strlen(chosen) + 1)};
+                        stored = !Api("RegSetValueExA", args);
+                        const unsigned close[] = {key};
+                        Api("RegCloseKey", close);
+                    }
                 }
             }
             if (text) Free(text);
