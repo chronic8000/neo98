@@ -17,6 +17,7 @@
 #include "x86_app.h"
 #include <stdio.h>
 #include "win98_glide_exports.h"
+#include "win98_glide3_exports.h"
 // Standalone builds without the rendering context use the stub below.
 #if __has_include(<vector>)
 #include "glide_context.h"
@@ -35,12 +36,28 @@ const char *Application::Glide3Module() { return "GLIDE3X.DLL"; }
 const char *Application::GlideMiniGlModule() { return "3DFXVGL.DLL"; }
 const char *Application::GlideMiniGlAliasModule() { return "3DFXGL.DLL"; }
 
-// Glide 3 exports alias to the matching Glide 2/shared Glide::Context ordinal
-// where signatures match.
-unsigned Application::Glide3Entry(const char *name) { return GlideEntry(name); }
-unsigned Application::Glide3ArgumentCount(const char *name) { return GlideArgumentCount(name); }
-const char *Application::Glide3ExportName(unsigned ordinal) { return GlideExportName(ordinal); }
-unsigned Application::Glide3Api(unsigned ordinal, const unsigned *a) { return GlideApi(ordinal, a); }
+// Glide 3 exports (src/win98_glide3_exports.h) with flexible vertex layout
+// and grGet/grGetString backed by the shared Glide::Context.
+unsigned Application::Glide3Entry(const char *name)
+{
+    if (!name) return ~0u;
+    for (const auto &e : Win98Glide3::Exports)
+        if (!strcmp(e.name, name)) return e.ordinal;
+    return GlideEntry(name);
+}
+unsigned Application::Glide3ArgumentCount(const char *name)
+{
+    if (!name) return ~0u;
+    for (const auto &e : Win98Glide3::Exports)
+        if (!strcmp(e.name, name)) return e.argument_bytes / 4;
+    return GlideArgumentCount(name);
+}
+const char *Application::Glide3ExportName(unsigned ordinal)
+{
+    for (const auto &e : Win98Glide3::Exports)
+        if (e.ordinal == ordinal) return e.name;
+    return GlideExportName(ordinal);
+}
 
 unsigned Application::GlideEntry(const char *name)
 {
@@ -283,6 +300,7 @@ unsigned Application::GlideApi(unsigned ordinal, const unsigned *a)
     if (!GlideAvailable()) return 0;
     if (!glide) glide = new GlideState;
     ApplyGlideRegistrySettings();
+    if (ordinal >= Win98Glide3::Base) return Glide3Api(ordinal, a);
     if (ordinal >= 0x1000) return GlidePageApi(ordinal, a);
     // The owner keeps the driver's textures apart from the Direct3D surfaces
     // and the OpenGL objects of the same process in the backend's caches.
@@ -300,6 +318,148 @@ unsigned Application::GlideApi(unsigned ordinal, const unsigned *a)
         return 0;
     }
     return glide->context->Call(ordinal, a, host);
+}
+
+unsigned Application::Glide3Api(unsigned ordinal, const unsigned *a)
+{
+    if (!GlideEnabled()) return 0;
+    if (!glide) glide = new GlideState;
+    ApplyGlideRegistrySettings();
+    if (!glide->context) glide->context.reset(new Glide::Context(*gpu_backend, process_id | 0x40000000u));
+    auto map_to_g2 = [&](unsigned g3) -> unsigned {
+        using G3 = Win98Glide3::Export;
+        using G2 = Win98Glide::Export;
+        switch (g3)
+        {
+        case G3::grAlphaBlendFunction: return G2::grAlphaBlendFunction;
+        case G3::grAlphaCombine: return G2::grAlphaCombine;
+        case G3::grAlphaTestFunction: return G2::grAlphaTestFunction;
+        case G3::grAlphaTestReferenceValue: return G2::grAlphaTestReferenceValue;
+        case G3::grBufferClear: return G2::grBufferClear;
+        case G3::grBufferSwap: return G2::grBufferSwap;
+        case G3::grChromakeyMode: return G2::grChromakeyMode;
+        case G3::grChromakeyValue: return G2::grChromakeyValue;
+        case G3::grClipWindow: return G2::grClipWindow;
+        case G3::grColorCombine: return G2::grColorCombine;
+        case G3::grColorMask: return G2::grColorMask;
+        case G3::grConstantColorValue: return G2::grConstantColorValue;
+        case G3::grCullMode: return G2::grCullMode;
+        case G3::grDepthBiasLevel: return G2::grDepthBiasLevel;
+        case G3::grDepthBufferFunction: return G2::grDepthBufferFunction;
+        case G3::grDepthBufferMode: return G2::grDepthBufferMode;
+        case G3::grDepthMask: return G2::grDepthMask;
+        case G3::grDisableAllEffects: return G2::grDisableAllEffects;
+        case G3::grDitherMode: return G2::grDitherMode;
+        case G3::grFogColorValue: return G2::grFogColorValue;
+        case G3::grFogMode: return G2::grFogMode;
+        case G3::grFogTable: return G2::grFogTable;
+        case G3::grGlideGetState: return G2::grGlideGetState;
+        case G3::grGlideInit: return G2::grGlideInit;
+        case G3::grGlideSetState: return G2::grGlideSetState;
+        case G3::grGlideShutdown: return G2::grGlideShutdown;
+        case G3::grLfbLock: return G2::grLfbLock;
+        case G3::grLfbUnlock: return G2::grLfbUnlock;
+        case G3::grRenderBuffer: return G2::grRenderBuffer;
+        case G3::grSstOrigin: return G2::grSstOrigin;
+        case G3::grSstScreenHeight: return G2::grSstScreenHeight;
+        case G3::grSstScreenWidth: return G2::grSstScreenWidth;
+        case G3::grSstSelect: return G2::grSstSelect;
+        case G3::grSstWinClose: return G2::grSstWinClose;
+        case G3::grSstWinOpen: return G2::grSstWinOpen;
+        case G3::grTexCalcMemRequired: return G2::grTexCalcMemRequired;
+        case G3::grTexClampMode: return G2::grTexClampMode;
+        case G3::grTexCombine: return G2::grTexCombine;
+        case G3::grTexDetailControl: return G2::grTexDetailControl;
+        case G3::grTexDownloadMipMap: return G2::grTexDownloadMipMap;
+        case G3::grTexDownloadMipMapLevel: return G2::grTexDownloadMipMapLevel;
+        case G3::grTexFilterMode: return G2::grTexFilterMode;
+        case G3::grTexLodBiasValue: return G2::grTexLodBiasValue;
+        case G3::grTexMaxAddress: return G2::grTexMaxAddress;
+        case G3::grTexMinAddress: return G2::grTexMinAddress;
+        case G3::grTexMipMapMode: return G2::grTexMipMapMode;
+        case G3::grTexSource: return G2::grTexSource;
+        case G3::grTexTextureMemRequired: return G2::grTexTextureMemRequired;
+        case G3::guFogTableIndexToW: return G2::guFogTableIndexToW;
+        default: return 0;
+        }
+    };
+    if (ordinal < Win98Glide3::Base) return GlideApi(ordinal, a);
+    using G3 = Win98Glide3::Export;
+    switch (ordinal)
+    {
+    case G3::grGet:
+    {
+        const unsigned pname = a[0], plen = a[1], params = a[2];
+        if (!params || !plen) return 0;
+        auto put1 = [&](unsigned v) { Write32(params, v); return 4u; };
+        switch (pname)
+        {
+        case 0x03: return put1(16);                      // GR_BITS_DEPTH
+        case 0x0d: return put1(64);                      // GR_FOG_TABLE_ENTRIES
+        case 0x0e: return put1(256);                     // GR_GAMMA_TABLE_ENTRIES
+        case 0x11: return put1(1024);                    // GR_GLIDE_STATE_SIZE
+        case 0x12: return put1(64);                      // GR_GLIDE_VERTEXLAYOUT_SIZE
+        case 0x16: return put1(8);                       // GR_MAX_TEXTURE_ASPECT_RATIO
+        case 0x17: return put1(256);                     // GR_MAX_TEXTURE_SIZE
+        case 0x1e: return put1(Glide::Card::FrameBufferMegabytes << 20); // GR_MEMORY_FB
+        case 0x20: return put1(Glide::Card::TmuBytes);   // GR_MEMORY_TMU
+        case 0x22: return put1(2);                       // GR_NUM_FB
+        case 0x23: return put1(1);                       // GR_NUM_BOARDS
+        case 0x24: return put1(Glide::Card::Tmus);       // GR_NUM_TMU
+        case 0x25: return put1(0);                       // GR_PENDING_BUFFERSWAPS
+        case 0x26: return put1(Glide::Card::FbiRevision);// GR_REVISION_FB
+        case 0x27: return put1(Glide::Card::TmuRevision);// GR_REVISION_TMU
+        case 0x29: return put1(8);                       // GR_TEXTURE_ALIGN
+        default: return 0;
+        }
+    }
+    case G3::grGetString:
+    {
+        const char *text = "";
+        switch (a[0])
+        {
+        case 0x01: text = "3Dfx Interactive"; break;     // GR_VENDOR
+        case 0x02: text = "Voodoo3"; break;              // GR_HARDWARE
+        case 0x03: text = "Glide"; break;                // GR_RENDERER
+        case 0x04: text = "3.00"; break;                 // GR_VERSION
+        case 0x05: text = ""; break;                     // GR_EXTENSION
+        default: break;
+        }
+        return String(text);
+    }
+    case G3::grGetProcAddress:
+    {
+        const char *name = ReadString(a[0]);
+        unsigned addr = 0;
+        if (name && NativeProcedure(Glide3Module(), name, 0, &addr, false)) return addr;
+        return 0;
+    }
+    case G3::grFinish:
+    case G3::grFlush:
+        return 0;
+    case G3::grSelectContext:
+        return 1;
+    case G3::grEnable:
+    case G3::grDisable:
+    case G3::grReset:
+    case G3::grCoordinateSpace:
+    case G3::grViewport:
+    case G3::grVertexLayout:
+    case G3::grGlideGetVertexLayout:
+    case G3::grGlideSetVertexLayout:
+        return 0;
+    case G3::grDrawPoint:
+    case G3::grDrawLine:
+    case G3::grDrawTriangle:
+    case G3::grDrawVertexArray:
+    case G3::grDrawVertexArrayContiguous:
+        return 0;
+    case G3::grTexDownloadTable:
+        return GlideApi(Win98Glide::grTexDownloadTable, a);
+    default:
+        if (const unsigned g2 = map_to_g2(ordinal)) return GlideApi(g2, a);
+        return 0;
+    }
 }
 
 #include "x86_glide_page.inc"
