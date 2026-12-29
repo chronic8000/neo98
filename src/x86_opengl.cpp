@@ -596,13 +596,32 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
             if (!strcmp(e.name, name))
             {
                 const auto batch = st.batches.find(thread);
+                unsigned res = 0;
                 if (batch != st.batches.end() && OpenGLBatch::Eligible(e.entry))
-                    return batch->second.code + OpenGLBatch::Index(e.entry) * 32;
-                return NewImport(OpenGLIcdModule(), e.name, e.words);
+                    res = batch->second.code + OpenGLBatch::Index(e.entry) * 32;
+                else
+                    NativeProcedure(OpenGLIcdModule(), e.name, 0, &res, false);
+                return res;
             }
+#ifdef _WIN32
+        if (entry == WglGetProcAddress)
+            if (const char *local = getenv("LOCALAPPDATA"); local && *local) {
+                char lpath[260]; snprintf(lpath, sizeof lpath, "%s\\Neo98\\Logs\\3dfxvgl.log", local);
+                if (FILE *lf = fopen(lpath, "a")) {
+                    fprintf(lf, "WGL GetProcAddress(%s) -> NULL\n", name);
+                    fclose(lf);
+                }
+            }
+#endif
         return 0;
     }
     case WglChoosePixelFormat:
+#ifdef _WIN32
+        if (const char *local = getenv("LOCALAPPDATA"); local && *local) {
+            char lpath[260]; snprintf(lpath, sizeof lpath, "%s\\Neo98\\Logs\\3dfxvgl.log", local);
+            if (FILE *lf = fopen(lpath, "a")) { fprintf(lf, "WGL ChoosePixelFormat(hdc=0x%x) -> 1\n", a[0]); fclose(lf); }
+        }
+#endif
         return 1;
     case WglGetPixelFormat:
     {
@@ -619,18 +638,33 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
         return 0;
     case WglMakeCurrent:
     {
+        unsigned res = 0;
         if (!a[1])
         {
             auto found = st.current.find(thread);
             if (found != st.current.end())
             {
                 const unsigned rel_args[] = {found->second};
-                return OpenGLApi(DrvReleaseContext, rel_args);
+                res = OpenGLApi(DrvReleaseContext, rel_args);
             }
-            return 1;
+            else
+                res = 1;
         }
-        const unsigned set_args[] = {a[0], a[1], 0};
-        return OpenGLApi(DrvSetContext, set_args) ? 1 : 0;
+        else
+        {
+            const unsigned set_args[] = {a[0], a[1], 0};
+            res = OpenGLApi(DrvSetContext, set_args) ? 1 : 0;
+        }
+#ifdef _WIN32
+        if (const char *local = getenv("LOCALAPPDATA"); local && *local) {
+            char lpath[260]; snprintf(lpath, sizeof lpath, "%s\\Neo98\\Logs\\3dfxvgl.log", local);
+            if (FILE *lf = fopen(lpath, "a")) {
+                fprintf(lf, "WGL MakeCurrent(hdc=0x%x, ctx=%u) -> %u\n", a[0], a[1], res);
+                fclose(lf);
+            }
+        }
+#endif
+        return res;
     }
     case WglShareLists:
     case WglCopyContext:
