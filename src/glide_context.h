@@ -75,6 +75,8 @@ class Context
     // Before a saved state: what the rasterizer holds of the two colour
     // buffers and of the depth buffer goes into their bytes.
     void StateSync();
+    // Glide 3 flexible vertex drawing through the shared Glide pipeline.
+    void EmitGlide3(unsigned primitive, const Gpu::GlideVertex *vertices, unsigned count);
 
   private:
     struct Buffer

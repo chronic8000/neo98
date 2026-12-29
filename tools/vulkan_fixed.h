@@ -101,6 +101,7 @@ struct Prepared
     bool matrix_ready[Gpu::State::WorldMatrices] = {};
     bool normals_ready[Gpu::State::WorldMatrices] = {};
     Vec light_position[Gpu::State::Lights], light_direction[Gpu::State::Lights];
+    float light_cos_outer[Gpu::State::Lights] = {}, light_cos_inner[Gpu::State::Lights] = {};
     unsigned light_indices[Gpu::State::Lights] = {}, light_count = 0;
     void Reset(const Gpu::State &s)
     {
@@ -119,6 +120,11 @@ struct Prepared
                 memcpy(d.v, l.direction, 12);
                 light_position[i] = Transform(p, s.view);
                 light_direction[i] = Normal(Transform(d, s.view));
+                if (l.type == 2)
+                {
+                    light_cos_outer[i] = std::cos(l.phi * 0.5f);
+                    light_cos_inner[i] = std::cos(l.theta * 0.5f);
+                }
             }
         }
     }
@@ -212,7 +218,8 @@ inline Vertex Convert(const unsigned char *p, const Gpu::VertexLayout &f, const 
             else
                 Multiply(s.world[mat_idx], s.view, wv_storage);
             const float *wv = prepared ? prepared->worldview[mat_idx] : wv_storage;
-            world = Add(world, Mul(Transform(position, s.world[mat_idx]), weight));
+            if (s.render[136])
+                world = Add(world, Mul(Transform(position, s.world[mat_idx]), weight));
             eye = Add(eye, Mul(Transform(position, wv), weight));
             if (f.normal >= 0)
                 normal = Add(normal,
@@ -258,8 +265,9 @@ inline Vertex Convert(const unsigned char *p, const Gpu::VertexLayout &f, const 
                     strength = attenuation > 0 ? 1 / attenuation : 1;
                     if (l.type == 2)
                     {
-                        float rho = Dot(Mul(to, -1), dir), outer = std::cos(l.phi * 0.5f),
-                              inner = std::cos(l.theta * 0.5f);
+                        float rho = Dot(Mul(to, -1), dir);
+                        float outer = prepared ? prepared->light_cos_outer[i] : std::cos(l.phi * 0.5f);
+                        float inner = prepared ? prepared->light_cos_inner[i] : std::cos(l.theta * 0.5f);
                         if (rho <= outer)
                             continue;
                         if (rho < inner)

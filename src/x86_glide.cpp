@@ -158,6 +158,13 @@ struct Application::GlideState
     // dialog template in guest memory (src/x86_glide_page.inc).
     unsigned page_tables = 0, page_factory = 0, page_template = 0, color_template = 0, info_template = 0;
     bool settings_loaded = false;
+    bool vsync_enabled = true;
+    // Glide 3 flexible vertex layout (grVertexLayout / grGlideSetVertexLayout).
+    struct Glide3Layout
+    {
+        int offset[12] = {};
+        unsigned enabled = 0;
+    } g3_layout;
 };
 
 class GlideHost final : public Glide::Host
@@ -285,14 +292,26 @@ void Application::ApplyGlideRegistrySettings()
     const int lod = read_int("NEO98_LOD_BIAS", 0);
     const int prof = read_int("NEO98_D3D_PROFILE", 0);
     const int osd = read_int("NEO98_FPS_OSD", 0);
+    const int vsync = read_int("NEO98_VSYNC", 1);
     const int gam = read_int("NEO98_GAMMA", 100);
     const int bri = read_int("NEO98_BRIGHTNESS", 0);
     const int con = read_int("NEO98_CONTRAST", 100);
+    glide->vsync_enabled = vsync != 0;
     gpu_backend->SetSamplerOverrides(unsigned(aniso < 0 ? 0 : aniso), float(lod) / 10.0f);
     gpu_backend->SetShaderProfile(prof > 0);
     gpu_backend->SetFpsOsd(osd > 0);
     gpu_backend->SetColorAdjustment(float(gam > 0 ? gam : 100) / 100.0f, float(bri) / 100.0f,
                                     float(con > 0 ? con : 100) / 100.0f);
+}
+
+bool Application::VsyncEnabled()
+{
+    if (const char *env = getenv("NEO98_VSYNC"))
+        return atoi(env) != 0;
+    if (!glide) glide = new GlideState;
+    if (!glide->settings_loaded)
+        ApplyGlideRegistrySettings();
+    return glide->vsync_enabled;
 }
 
 unsigned Application::GlideApi(unsigned ordinal, const unsigned *a)
@@ -445,15 +464,141 @@ unsigned Application::Glide3Api(unsigned ordinal, const unsigned *a)
     case G3::grCoordinateSpace:
     case G3::grViewport:
     case G3::grVertexLayout:
+    {
+        auto g3_slot = [](unsigned p) -> int {
+            switch (p)
+            {
+            case 0x01: return 1;  // GR_PARAM_XY
+            case 0x02: return 2;  // GR_PARAM_Z
+            case 0x03: return 3;  // GR_PARAM_W
+            case 0x04: return 4;  // GR_PARAM_Q
+            case 0x05: return 5;  // GR_PARAM_FOG_EXT
+            case 0x10: return 10; // GR_PARAM_A
+            case 0x20: return 6;  // GR_PARAM_RGB
+            case 0x30: return 7;  // GR_PARAM_PARGB
+            case 0x40: return 8;  // GR_PARAM_ST0
+            case 0x41: return 9;  // GR_PARAM_ST1
+            case 0x42: return 11; // GR_PARAM_ST2
+            default: return -1;
+            }
+        };
+        const int slot = g3_slot(a[0]);
+        const unsigned mode = a[2];
+        const int offset = int(a[1]);
+        if (slot >= 0)
+        {
+            glide->g3_layout.offset[slot] = offset;
+            if (mode) glide->g3_layout.enabled |= (1u << slot);
+            else glide->g3_layout.enabled &= ~(1u << slot);
+        }
+        return 0;
+    }
     case G3::grGlideGetVertexLayout:
+        if (a[0]) Store(a[0], &glide->g3_layout, sizeof glide->g3_layout);
+        return 0;
     case G3::grGlideSetVertexLayout:
+        if (a[0]) Read(a[0], &glide->g3_layout, sizeof glide->g3_layout);
         return 0;
     case G3::grDrawPoint:
     case G3::grDrawLine:
     case G3::grDrawTriangle:
     case G3::grDrawVertexArray:
     case G3::grDrawVertexArrayContiguous:
+    {
+        auto read_f = [&](unsigned addr) -> float {
+            unsigned bits = Read32(addr);
+            float f = 0.0f;
+            memcpy(&f, &bits, 4);
+            return f;
+        };
+        const auto &L = glide->g3_layout;
+        auto decode_vertex = [&](unsigned ptr) -> Gpu::GlideVertex {
+            Gpu::GlideVertex v;
+            v.r = v.g = v.b = v.a = 255.0f;
+            v.oow = 1.0f;
+            if (!ptr) return v;
+            // GR_PARAM_XY=1, Z=2, W=3, Q=4, FOG_EXT=5, A=0x10->10, RGB=0x20->6, PARGB=0x30->7, ST0=0x40->8, ST1=0x41->9
+            auto has = [&](unsigned p) { return p < 12 && (L.enabled & (1u << p)); };
+            if (has(1)) { v.x = read_f(ptr + L.offset[1]); v.y = read_f(ptr + L.offset[1] + 4); }
+            else { v.x = read_f(ptr); v.y = read_f(ptr + 4); }
+            if (has(2)) v.ooz = read_f(ptr + L.offset[2]);
+            if (has(3)) v.oow = read_f(ptr + L.offset[3]);
+            if (has(4)) v.q0 = v.q1 = read_f(ptr + L.offset[4]);
+            else v.q0 = v.q1 = v.oow;
+            if (has(6)) { v.r = read_f(ptr + L.offset[6]); v.g = read_f(ptr + L.offset[6] + 4); v.b = read_f(ptr + L.offset[6] + 8); }
+            if (has(7))
+            {
+                const unsigned argb = Read32(ptr + L.offset[7]);
+                v.a = float((argb >> 24) & 255);
+                v.r = float((argb >> 16) & 255);
+                v.g = float((argb >> 8) & 255);
+                v.b = float(argb & 255);
+            }
+            if (has(8)) { v.s0 = read_f(ptr + L.offset[8]); v.t0 = read_f(ptr + L.offset[8] + 4); }
+            if (has(9)) { v.s1 = read_f(ptr + L.offset[9]); v.t1 = read_f(ptr + L.offset[9] + 4); }
+            if (has(10)) v.a = read_f(ptr + L.offset[10]);
+            return v;
+        };
+        if (ordinal == G3::grDrawPoint && a[0])
+        {
+            const auto v = decode_vertex(a[0]);
+            glide->context->EmitGlide3(Gpu::PointList, &v, 1);
+            return 0;
+        }
+        if (ordinal == G3::grDrawLine && a[0] && a[1])
+        {
+            const Gpu::GlideVertex v[2] = {decode_vertex(a[0]), decode_vertex(a[1])};
+            glide->context->EmitGlide3(Gpu::LineList, v, 2);
+            return 0;
+        }
+        if (ordinal == G3::grDrawTriangle && a[0] && a[1] && a[2])
+        {
+            const Gpu::GlideVertex v[3] = {decode_vertex(a[0]), decode_vertex(a[1]), decode_vertex(a[2])};
+            glide->context->EmitGlide3(Gpu::TriangleList, v, 3);
+            return 0;
+        }
+        if (ordinal == G3::grDrawVertexArray || ordinal == G3::grDrawVertexArrayContiguous)
+        {
+            const unsigned mode = a[0], count = std::min<unsigned>(a[1], 65536u), ptrs = a[2];
+            const unsigned stride = (ordinal == G3::grDrawVertexArrayContiguous) ? a[3] : 0;
+            if (!count || !ptrs) return 0;
+            std::vector<Gpu::GlideVertex> in;
+            in.reserve(count);
+            for (unsigned i = 0; i < count; ++i)
+            {
+                const unsigned addr = (ordinal == G3::grDrawVertexArrayContiguous) ? (ptrs + i * stride) : Read32(ptrs + i * 4);
+                in.push_back(decode_vertex(addr));
+            }
+            std::vector<Gpu::GlideVertex> out;
+            // GR_POINTS=0, GR_LINE_STRIP=1, GR_LINES=2, GR_POLYGON=3, GR_TRIANGLE_STRIP=4, GR_TRIANGLE_FAN=5, GR_TRIANGLES=6
+            if (mode == 0)
+                glide->context->EmitGlide3(Gpu::PointList, in.data(), unsigned(in.size()));
+            else if (mode == 2)
+                glide->context->EmitGlide3(Gpu::LineList, in.data(), unsigned(in.size() & ~1u));
+            else if (mode == 1)
+            {
+                for (size_t i = 0; i + 1 < in.size(); ++i) { out.push_back(in[i]); out.push_back(in[i + 1]); }
+                glide->context->EmitGlide3(Gpu::LineList, out.data(), unsigned(out.size()));
+            }
+            else if (mode == 6)
+                glide->context->EmitGlide3(Gpu::TriangleList, in.data(), unsigned(in.size() - (in.size() % 3)));
+            else if (mode == 4)
+            {
+                for (size_t i = 0; i + 2 < in.size(); ++i)
+                {
+                    if (i & 1) { out.push_back(in[i + 1]); out.push_back(in[i]); out.push_back(in[i + 2]); }
+                    else { out.push_back(in[i]); out.push_back(in[i + 1]); out.push_back(in[i + 2]); }
+                }
+                glide->context->EmitGlide3(Gpu::TriangleList, out.data(), unsigned(out.size()));
+            }
+            else if (mode == 3 || mode == 5)
+            {
+                for (size_t i = 1; i + 1 < in.size(); ++i) { out.push_back(in[0]); out.push_back(in[i]); out.push_back(in[i + 1]); }
+                glide->context->EmitGlide3(Gpu::TriangleList, out.data(), unsigned(out.size()));
+            }
+        }
         return 0;
+    }
     case G3::grTexDownloadTable:
         return GlideApi(Win98Glide::grTexDownloadTable, a);
     default:
@@ -481,6 +626,7 @@ const char *Application::Glide3ExportName(unsigned) { return nullptr; }
 bool Application::GlideAvailable() { return false; }
 bool Application::GlideEnabled() { return false; }
 bool Application::GlideMiniGlEnabled() { return false; }
+bool Application::VsyncEnabled() { return true; }
 bool Application::GlideFastEntry(unsigned) { return false; }
 void Application::GlideRelease() {}
 void Application::GlideStateSync() {}

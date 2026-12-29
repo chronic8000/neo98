@@ -1457,29 +1457,36 @@ int main(int argc, char **argv)
         }
 #ifdef NEO98_WITH_VULKAN
         static auto fps_window_start = now;
-        static unsigned fps_frames = 0;
+        static unsigned fps_last_presents = 0;
         static bool fps_title_active = false;
         if (HostVulkan::FpsOsd() && !stalled)
         {
-            if (User::ScanoutBits() || vulkan_desktop)
-                ++fps_frames;
+            const unsigned cur_presents = session.app->HalPresents();
+            if (!fps_title_active)
+            {
+                fps_last_presents = cur_presents;
+                fps_window_start = now;
+                fps_title_active = true;
+            }
             const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_window_start).count();
             if (elapsed >= 1000)
             {
-                const unsigned fps = unsigned((fps_frames * 1000ull) / (elapsed ? elapsed : 1));
+                const unsigned delta = cur_presents - fps_last_presents;
+                const unsigned fps = unsigned((delta * 1000ull) / (elapsed ? elapsed : 1));
                 char title[96];
-                snprintf(title, sizeof title, "Neo98 Windows ARM64 - %u FPS", fps);
+                if (delta > 0)
+                    snprintf(title, sizeof title, "Neo98 Windows ARM64 - %u FPS", fps);
+                else
+                    snprintf(title, sizeof title, "Neo98 Windows ARM64");
                 SDL_SetWindowTitle(window, title);
                 fps_window_start = now;
-                fps_frames = 0;
-                fps_title_active = true;
+                fps_last_presents = cur_presents;
             }
         }
         else if (fps_title_active && !stalled)
         {
             SDL_SetWindowTitle(window, "Neo98 Windows ARM64");
             fps_title_active = false;
-            fps_frames = 0;
         }
 #endif
         SDL_Delay(paused ? 10 : 1);

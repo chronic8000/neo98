@@ -857,7 +857,8 @@ bool Application::HalRefreshInfo()
     // Direct3D into a window (a back buffer blitted into the clipped primary)
     // is real here. DDCAPS2_FLIPNOVSYNC is not reported: every flip waits
     // for the retrace (HalFlip).
-    Write32(c + H::Caps::Caps2, H::DDCAPS2_WIDESURFACES | H::DDCAPS2_CANRENDERWINDOWED | H::DDCAPS2_PRIMARYGAMMA);
+    Write32(c + H::Caps::Caps2, H::DDCAPS2_WIDESURFACES | H::DDCAPS2_CANRENDERWINDOWED | H::DDCAPS2_PRIMARYGAMMA |
+                                H::DDCAPS2_FLIPNOVSYNC);
     Write32(c + H::Caps::ZBufferBitDepths, H::DDBD_16 | H::DDBD_32);
     Write32(c + H::Caps::VidMemTotal, h.heap.bytes);
     Write32(c + H::Caps::VidMemFree, h.heap.bytes);
@@ -2281,7 +2282,9 @@ unsigned Application::HalFlip(unsigned data)
     // thousand frames until its demo begins, which were one second here and
     // about ten on a machine of its time. The flag is not honoured, like on
     // a card whose driver does not report DDCAPS2_FLIPNOVSYNC.
-    PaceFrame();
+    const unsigned flip_flags = Read32(data + H::Data::FlipFlags);
+    if (VsyncEnabled() && !(flip_flags & 8u))
+        PaceFrame();
     Write32(data + H::Data::FlipResult, H::DD_OK);
     return H::DriverHandled;
 }
@@ -2369,7 +2372,7 @@ unsigned Application::HalUnlock(unsigned data)
     Write32(data + D::SurfaceResult, H::DD_OK);
     const bool frame = ddhal->frame_lock;
     ddhal->frame_lock = false;
-    if (visible && frame) PaceFrame();
+    if (visible && frame && VsyncEnabled()) PaceFrame();
     // DDHAL_DRIVER_NOTHANDLED: DDRAW finishes the unlock itself.
     return H::DriverNotHandled;
 }
@@ -2397,7 +2400,7 @@ unsigned Application::HalWaitForVerticalBlank(unsigned data)
         return H::DriverHandled;
     }
     Write32(data + D::VBlankResult, H::DD_OK);
-    if (!(flags & H::Data::WaitVbTest))
+    if (!(flags & H::Data::WaitVbTest) && VsyncEnabled())
     {
         unsigned long long deadline = 0;
         bool blank_after = in_blank;
@@ -4156,7 +4159,7 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
                     memcpy(m, given, sizeof given);
                     const unsigned slot = type == 1 ? 0 : type == 2 ? 4 : type == 3 ? 5 : type >= 4 && type <= 6 ? type - 3
                                         : type >= 16 && type < 24 ? 6 + type - 16 : type - 256;
-                    HalRecord(c, KeyTransform + slot);
+                    if (slot < 14) HalRecord(c, KeyTransform + slot);
                 }
                 if (log && trace_calls)
                 {

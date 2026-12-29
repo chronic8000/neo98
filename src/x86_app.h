@@ -1834,6 +1834,7 @@ private:
     static bool GlideAvailable();
     bool GlideEnabled();
     bool GlideMiniGlEnabled();
+    bool VsyncEnabled();
     static bool GlideFastEntry(unsigned ordinal);
     unsigned GlideApi(unsigned ordinal, const unsigned *args);
     unsigned Glide3Api(unsigned ordinal, const unsigned *args);

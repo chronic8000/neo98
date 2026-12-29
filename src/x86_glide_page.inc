@@ -52,7 +52,7 @@ constexpr unsigned PageEntryBase = 0x1000;
 
 // The controls of the pages.
 constexpr unsigned IdScale = 101, IdSmooth = 102, IdAniso = 103, IdLodBias = 104, IdProfile = 105, IdFpsOsd = 106;
-constexpr unsigned IdSplash = 107, IdReset = 108, IdDefaults = 109, IdGlideEnable = 110, IdMiniGlEnable = 111;
+constexpr unsigned IdSplash = 107, IdReset = 108, IdDefaults = 109, IdGlideEnable = 110, IdMiniGlEnable = 111, IdVsync = 112;
 constexpr unsigned IdGamma = 201, IdBrightness = 202, IdContrast = 203, IdColorDefaults = 204;
 constexpr unsigned IdInfoText = 301, IdAdapter = 302;
 constexpr unsigned WmPaint = 0x000f, WmInitDialog = 0x0110, WmCommand = 0x0111, WmNotify = 0x004e;
@@ -100,7 +100,7 @@ std::vector<unsigned char> GlidePageTemplate()
     // WS_CHILD | WS_CAPTION | WS_DISABLED | DS_SETFONT, classic 3dfx Tools layout.
     t.Long(0x48c00040u);
     t.Long(0);
-    t.Word(21); // items
+    t.Word(20); // items
     t.Word(0); t.Word(0); t.Word(246); t.Word(216);
     t.Word(0); t.Word(0);
     t.Text("Neo98 3D");
@@ -117,7 +117,8 @@ std::vector<unsigned char> GlidePageTemplate()
     t.Item(0x00210003u, 66, 68, 164, 100, IdLodBias, Combo, "");
     t.Item(0x0, 14, 88, 48, 8, 0xffff, Static, "&Profile:");
     t.Item(0x00210003u, 66, 86, 164, 80, IdProfile, Combo, "");
-    t.Item(0x00010003u, 14, 106, 214, 10, IdFpsOsd, Button, "Show &FPS counter overlay");
+    t.Item(0x00010003u, 14, 106, 114, 10, IdFpsOsd, Button, "Show &FPS counter overlay");
+    t.Item(0x00010003u, 130, 106, 104, 10, IdVsync, Button, "Enable &VSync (60 Hz)");
     t.Item(0x7, 7, 124, 232, 64, 0xffff, Button, "OpenGL / Glide (3dfx Voodoo)");
     t.Item(0x0, 14, 138, 48, 8, 0xffff, Static, "&Multiple:");
     t.Item(0x00210003u, 66, 136, 164, 120, IdScale, Combo, "");
@@ -429,8 +430,10 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             char reg_buf[32];
             const int glide_en = GlideRegistryString("NEO98_GLIDE_ENABLE", reg_buf, sizeof reg_buf) ? atoi(reg_buf) : 1;
             const int minigl_en = GlideRegistryString("NEO98_3DFX_MINIGL", reg_buf, sizeof reg_buf) ? atoi(reg_buf) : 1;
+            const int vsync_en = GlideRegistryString("NEO98_VSYNC", reg_buf, sizeof reg_buf) ? atoi(reg_buf) : 1;
             send(item(IdGlideEnable), BmSetCheck, glide_en != 0 ? 1 : 0, 0);
             send(item(IdMiniGlEnable), BmSetCheck, minigl_en != 0 ? 1 : 0, 0);
+            send(item(IdVsync), BmSetCheck, vsync_en != 0 ? 1 : 0, 0);
         };
         auto load_color = [&]() {
             const int gam = setting("NEO98_GAMMA");
@@ -576,6 +579,7 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                 send(item(IdSplash), BmSetCheck, 0, 0);
                 send(item(IdGlideEnable), BmSetCheck, 1, 0);
                 send(item(IdMiniGlEnable), BmSetCheck, 1, 0);
+                send(item(IdVsync), BmSetCheck, 1, 0);
                 send(Api("GetParent", parent_args), PsmChanged, window, 0);
                 return 0;
             }
@@ -590,7 +594,7 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             const bool combo_changed = (id == IdScale || id == IdAniso || id == IdLodBias || id == IdProfile ||
                                         id == IdGamma || id == IdBrightness || id == IdContrast || id == IdAdapter) && code == 1;
             const bool check_changed = (id == IdSmooth || id == IdFpsOsd || id == IdSplash ||
-                                        id == IdGlideEnable || id == IdMiniGlEnable) && code == 0;
+                                        id == IdGlideEnable || id == IdMiniGlEnable || id == IdVsync) && code == 0;
             if (combo_changed || check_changed)
                 send(Api("GetParent", parent_args), PsmChanged, window, 0);
             return 0;
@@ -632,6 +636,9 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                         stored = write_key_int(key, "NEO98_GLIDE_SPLASH", send(item(IdSplash), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
                         stored = write_key_int(key, "NEO98_GLIDE_ENABLE", send(item(IdGlideEnable), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
                         stored = write_key_int(key, "NEO98_3DFX_MINIGL", send(item(IdMiniGlEnable), BmGetCheck, 0, 0) == 1 ? 1 : 0) && stored;
+                        const bool vsync_checked = send(item(IdVsync), BmGetCheck, 0, 0) == 1;
+                        stored = write_key_int(key, "NEO98_VSYNC", vsync_checked ? 1 : 0) && stored;
+                        if (glide) glide->vsync_enabled = vsync_checked;
                         if (gpu_backend)
                         {
                             gpu_backend->SetSamplerOverrides(unsigned(aniso_val), float(lod_val) / 10.0f);

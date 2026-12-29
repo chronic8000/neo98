@@ -77,6 +77,18 @@ class Vulkan final : public Gpu::Backend
     std::unique_ptr<Presentation::Desktop> desktop;
     std::unique_ptr<Presentation::Buffers> buffers;
     unsigned family = 0;
+    static constexpr unsigned RingSize = 3;
+    struct FrameSlot
+    {
+        VkCommandBuffer command = VK_NULL_HANDLE;
+        VkFence fence = VK_NULL_HANDLE;
+        VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
+        std::vector<Buffer> draws, uploads;
+        std::vector<Image> retired;
+        bool pending = false;
+    };
+    FrameSlot slots[RingSize];
+    unsigned frame_slot = 0;
     VkCommandPool pool = VK_NULL_HANDLE;
     VkCommandBuffer command = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
@@ -529,16 +541,67 @@ class Vulkan final : public Gpu::Backend
         vkCmdPipelineBarrier(command, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
                              0, 0, nullptr, 0, nullptr, 1, &b);
     }
-    bool Wait()
+    void SaveSlot()
     {
-        RenderProfile::Scope profile(RenderProfile::GpuWait);
-        Submit();
+        auto &s = slots[frame_slot];
+        s.command = command;
+        s.fence = fence;
+        s.descriptor_pool = descriptor_pool;
+        s.draws.swap(draws);
+        s.uploads.swap(uploads);
+        s.retired.swap(retired);
+        s.pending = pending;
+    }
+    void LoadSlot(unsigned index)
+    {
+        frame_slot = index;
+        auto &s = slots[frame_slot];
+        command = s.command;
+        fence = s.fence;
+        descriptor_pool = s.descriptor_pool;
+        draws.swap(s.draws);
+        uploads.swap(s.uploads);
+        retired.swap(s.retired);
+        pending = s.pending;
+    }
+    bool AnySlotPending() const
+    {
+        if (pending) return true;
+        for (unsigned i = 0; i < RingSize; ++i)
+            if (i != frame_slot && slots[i].pending) return true;
+        return false;
+    }
+    bool WaitCurrentSlot()
+    {
         if (!pending)
             return !failed;
+        RenderProfile::Scope profile(RenderProfile::GpuWait);
         if (!Good(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "fence wait"))
             return false;
         pending = false;
         return true;
+    }
+    bool Wait()
+    {
+        Submit();
+        if (!AnySlotPending())
+            return !failed;
+        RenderProfile::Scope profile(RenderProfile::GpuWait);
+        if (pending)
+        {
+            if (!Good(vkWaitForFences(device, 1, &fence, VK_TRUE, UINT64_MAX), "fence wait"))
+                return false;
+            pending = false;
+        }
+        for (unsigned i = 0; i < RingSize; ++i)
+        {
+            if (i == frame_slot || !slots[i].pending)
+                continue;
+            if (!Good(vkWaitForFences(device, 1, &slots[i].fence, VK_TRUE, UINT64_MAX), "fence wait"))
+                return false;
+            slots[i].pending = false;
+        }
+        return !failed;
     }
     const FullPicture *FindFull(const unsigned char *bits, int w, int h, int pitch) const
     {
@@ -820,9 +883,22 @@ class Vulkan final : public Gpu::Backend
     }
     bool StartCommand()
     {
-        if (!Wait() || !Good(vkResetCommandBuffer(command, 0), "command reset") ||
-            !Good(vkResetFences(device, 1, &fence), "fence reset"))
+        if (pending)
+        {
+            SaveSlot();
+            LoadSlot((frame_slot + 1) % RingSize);
+        }
+        if (!WaitCurrentSlot())
             return false;
+        if (!Good(vkResetCommandBuffer(command, 0), "command reset") ||
+            !Good(vkResetFences(device, 1, &fence), "fence reset") ||
+            !Good(vkResetDescriptorPool(device, descriptor_pool, 0), "descriptor reset"))
+            return false;
+        descriptor_sets.clear();
+        for (auto &image : retired)
+            Drop(image);
+        retired.clear();
+        draw_at = upload_at = 0;
         VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
         info.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
         return Good(vkBeginCommandBuffer(command, &info), "command begin");
@@ -1498,6 +1574,13 @@ class Vulkan final : public Gpu::Backend
                 Drop(b);
             for (auto &b : uploads)
                 Drop(b);
+            for (unsigned i = 0; i < RingSize; ++i)
+            {
+                if (i == frame_slot) continue;
+                for (auto &image : slots[i].retired) Drop(image);
+                for (auto &b : slots[i].draws) Drop(b);
+                for (auto &b : slots[i].uploads) Drop(b);
+            }
             for (auto &p : pipelines)
                 vkDestroyPipeline(device, p.second, nullptr);
             for (auto &s : samplers)
@@ -1510,6 +1593,12 @@ class Vulkan final : public Gpu::Backend
                 vkDestroyPipelineLayout(device, layout, nullptr);
             if (descriptor_pool)
                 vkDestroyDescriptorPool(device, descriptor_pool, nullptr);
+            for (unsigned i = 0; i < RingSize; ++i)
+            {
+                if (i == frame_slot) continue;
+                if (slots[i].descriptor_pool)
+                    vkDestroyDescriptorPool(device, slots[i].descriptor_pool, nullptr);
+            }
             if (descriptors)
                 vkDestroyDescriptorSetLayout(device, descriptors, nullptr);
             if (clip_vertex) vkDestroyShaderModule(device, clip_vertex, nullptr);
@@ -1541,6 +1630,12 @@ class Vulkan final : public Gpu::Backend
             }
             if (fence)
                 vkDestroyFence(device, fence, nullptr);
+            for (unsigned i = 0; i < RingSize; ++i)
+            {
+                if (i == frame_slot) continue;
+                if (slots[i].fence)
+                    vkDestroyFence(device, slots[i].fence, nullptr);
+            }
             if (pool)
                 vkDestroyCommandPool(device, pool, nullptr);
             vkDestroyDevice(device, nullptr);
@@ -1679,12 +1774,17 @@ class Vulkan final : public Gpu::Backend
         if (chosen < 0)
         {
             // Auto mode: prefer discrete GPU (NVIDIA/AMD/Intel Arc), then integrated, then virtual, then CPU.
-            auto rank = [](VkPhysicalDeviceType t) {
-                switch (t)
+            // On Windows ARM64, prefer Microsoft Direct3D12 (Dozen) over Qualcomm Adreno native (0x5143)
+            // because Adreno driver 0.893.0 can permanently fail vkQueueSubmit with err=-3 under heavy loads.
+            auto rank = [](const CandidateInfo &e) {
+                switch (e.props.deviceType)
                 {
-                case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 4;
-                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU: return 3;
-                case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 2;
+                case VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU: return 5;
+                case VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU:
+                    if (e.props.vendorID == 0x5143) return 2;
+                    if (e.name.find("Direct3D12") != std::string::npos) return 3;
+                    return 4;
+                case VK_PHYSICAL_DEVICE_TYPE_VIRTUAL_GPU: return 1;
                 case VK_PHYSICAL_DEVICE_TYPE_OTHER: return 1;
                 default: return 0;
                 }
@@ -1692,7 +1792,7 @@ class Vulkan final : public Gpu::Backend
             int best_rank = -1;
             for (size_t i = 0; i < eligible.size(); ++i)
             {
-                const int r = rank(eligible[i].props.deviceType);
+                const int r = rank(eligible[i]);
                 if (r > best_rank) { best_rank = r; chosen = int(i); }
             }
         }
@@ -1758,12 +1858,19 @@ class Vulkan final : public Gpu::Backend
         VkCommandBufferAllocateInfo ci{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         ci.commandPool = pool;
         ci.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
-        ci.commandBufferCount = 1;
-        if (!Good(vkAllocateCommandBuffers(device, &ci, &command), "command buffer"))
+        ci.commandBufferCount = RingSize;
+        VkCommandBuffer cmd_bufs[RingSize] = {};
+        if (!Good(vkAllocateCommandBuffers(device, &ci, cmd_bufs), "command buffer"))
             return false;
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
-        if (!Good(vkCreateFence(device, &fi, nullptr, &fence), "fence"))
-            return false;
+        for (unsigned i = 0; i < RingSize; ++i)
+        {
+            slots[i].command = cmd_bufs[i];
+            if (!Good(vkCreateFence(device, &fi, nullptr, &slots[i].fence), "fence"))
+                return false;
+        }
+        command = slots[0].command;
+        fence = slots[0].fence;
         std::vector<unsigned char> cached_pipeline_data;
         if (cache_enabled && !cache_dir.empty() && ReadBinaryFile(PipelineCachePath(), cached_pipeline_data))
         {
@@ -1841,8 +1948,10 @@ class Vulkan final : public Gpu::Backend
         dpi.maxSets = 4096;
         dpi.poolSizeCount = 2;
         dpi.pPoolSizes = sizes;
-        if (!Good(vkCreateDescriptorPool(device, &dpi, nullptr, &descriptor_pool), "descriptor pool"))
-            return false;
+        for (unsigned i = 0; i < RingSize; ++i)
+            if (!Good(vkCreateDescriptorPool(device, &dpi, nullptr, &slots[i].descriptor_pool), "descriptor pool"))
+                return false;
+        descriptor_pool = slots[0].descriptor_pool;
         VkPipelineLayoutCreateInfo li{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         li.setLayoutCount = 1;
         li.pSetLayouts = &descriptors;
@@ -1990,9 +2099,9 @@ class Vulkan final : public Gpu::Backend
             DownloadColor();
         if (!keep_depth)
             DownloadDepth();
-        if (!Wait())
-            return false;
         const bool fresh = width != surface.width || height != surface.height;
+        if ((!keep_color || !keep_depth || fresh) && !Wait())
+            return false;
         if (fresh && !MakeTarget(surface.width, surface.height))
             return false;
         if (!keep_color) dither = false;
@@ -2022,13 +2131,8 @@ class Vulkan final : public Gpu::Backend
                     stencil[size_t(y) * width + x] =
                         memory_depth && z->stencil_bits ? static_cast<unsigned char>(value >> zb) : 0;
                 }
-        if (!StartCommand() || !Good(vkResetDescriptorPool(device, descriptor_pool, 0), "descriptor reset"))
+        if (!StartCommand())
             return false;
-        descriptor_sets.clear();
-        for (auto &image : retired)
-            Drop(image);
-        retired.clear();
-        draw_at = upload_at = 0;
         for (bool &b : textured)
             b = false;
         Barrier(color, color_initialized ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : VK_IMAGE_LAYOUT_UNDEFINED,
@@ -2156,6 +2260,77 @@ class Vulkan final : public Gpu::Backend
             return;
         if (!ContinueBatch())
             return;
+        static const bool diag_lit = getenv("NEO98_DIAG_LIT") != nullptr;
+        if (diag_lit)
+        {
+            static FILE *diag_fp = []() -> FILE * {
+                char path[512] = "diag_lit.log";
+#ifdef _WIN32
+                if (const char *local = getenv("LOCALAPPDATA"))
+                {
+                    snprintf(path, sizeof path, "%s\\Neo98\\Logs\\diag_lit.log", local);
+                }
+#endif
+                return fopen(path, "w");
+            }();
+            static std::map<unsigned long long, unsigned> seen;
+            const uint64_t sig =
+                (uint64_t(draw.fvf) << 32) ^
+                (uint64_t(state.vertex_shader.key) * 0x9e3779b9ull) ^
+                (uint64_t(state.pixel_shader.key) * 0x85ebca6bull) ^
+                (uint64_t(state.render[137]) << 20) ^
+                (uint64_t(state.stage[0][1]) << 12) ^
+                (uint64_t(state.stage[1][1]) << 4) ^
+                (uint64_t(textured[0] ? 1 : 0) << 1) ^
+                unsigned(textured[1] ? 1 : 0);
+            if (diag_fp && seen.size() < 120 && seen[sig]++ == 0)
+            {
+                unsigned en_lights = 0, first_l = 0;
+                for (unsigned li = 0; li < Gpu::State::Lights; ++li)
+                    if (state.lights[li].enabled && state.lights[li].type >= 1 && state.lights[li].type <= 3)
+                    {
+                        if (!en_lights) first_l = li;
+                        ++en_lights;
+                    }
+                const auto &L = state.lights[first_l];
+                fprintf(diag_fp,
+                        "DRAW fvf=%08x stride=%u prim=%u vc=%u ic=%u vs=(%llu/%u) ps=(%llu/%u) "
+                        "lit=%u amb=%08x cv=%u src=%u/%u/%u/%u spec=%u lights=%u "
+                        "l0(t=%u d=%.2f,%.2f,%.2f a=%.2f,%.2f,%.2f rng=%.1f) "
+                        "mat(d=%.2f,%.2f,%.2f,%.2f a=%.2f,%.2f,%.2f e=%.2f,%.2f,%.2f) "
+                        "s0(op=%u,%u,%u a=%u,%u,%u tex=%d) s1(op=%u,%u,%u a=%u,%u,%u tex=%d)\n",
+                        draw.fvf, draw.stride, draw.primitive, draw.vertex_count, draw.index_count,
+                        state.vertex_shader.key, state.vertex_shader.count,
+                        state.pixel_shader.key, state.pixel_shader.count,
+                        state.render[137], state.render[139], state.render[141],
+                        state.render[145], state.render[147], state.render[146], state.render[148],
+                        state.render[29], en_lights,
+                        L.type, L.diffuse[0], L.diffuse[1], L.diffuse[2],
+                        L.ambient[0], L.ambient[1], L.ambient[2], L.range,
+                        state.material.diffuse[0], state.material.diffuse[1], state.material.diffuse[2], state.material.diffuse[3],
+                        state.material.ambient[0], state.material.ambient[1], state.material.ambient[2],
+                        state.material.emissive[0], state.material.emissive[1], state.material.emissive[2],
+                        state.stage[0][1], state.stage[0][2], state.stage[0][3],
+                        state.stage[0][4], state.stage[0][5], state.stage[0][6], textured[0] ? 1 : 0,
+                        state.stage[1][1], state.stage[1][2], state.stage[1][3],
+                        state.stage[1][4], state.stage[1][5], state.stage[1][6], textured[1] ? 1 : 0);
+                if (state.vertex_shader.tokens)
+                {
+                    fprintf(diag_fp, "  VS c0..3:");
+                    for (unsigned ci = 0; ci < 4; ++ci)
+                        fprintf(diag_fp, " (%.2f,%.2f,%.2f,%.2f)",
+                                state.vs_constants[ci][0], state.vs_constants[ci][1],
+                                state.vs_constants[ci][2], state.vs_constants[ci][3]);
+                    fprintf(diag_fp, "  c4..7:");
+                    for (unsigned ci = 4; ci < 8; ++ci)
+                        fprintf(diag_fp, " (%.2f,%.2f,%.2f,%.2f)",
+                                state.vs_constants[ci][0], state.vs_constants[ci][1],
+                                state.vs_constants[ci][2], state.vs_constants[ci][3]);
+                    fprintf(diag_fp, "\n");
+                }
+                fflush(diag_fp);
+            }
+        }
         unsigned count = draw.index_count;
         if (!draw.indices)
         {
@@ -2496,7 +2671,13 @@ class Vulkan final : public Gpu::Backend
     }
     bool ContinueBatch()
     {
-        if (descriptor_sets.size() < 128 && draw_at < 64 && upload_at < 64)
+        // Keep Qualcomm Adreno native (0x5143) conservative to avoid driver -3 submit failures.
+        // Direct3D12 (Dozen) and desktop GPUs (NVIDIA/AMD/Intel) handle much larger batches safely.
+        const bool is_qualcomm_native = properties.vendorID == 0x5143;
+        const size_t max_descs = is_qualcomm_native ? 128 : 1024;
+        const size_t max_draws = is_qualcomm_native ? 64 : 512;
+        const size_t max_uploads = is_qualcomm_native ? 64 : 512;
+        if (descriptor_sets.size() < max_descs && draw_at < max_draws && upload_at < max_uploads)
             return true;
         const auto saved_target = target, saved_depth = depth;
         Gpu::Surface saved_textures[8];
@@ -2582,6 +2763,8 @@ class Vulkan final : public Gpu::Backend
                 vkQueueWaitIdle(queue);
                 vkResetCommandPool(device, pool, 0);
                 pending = false;
+                for (unsigned i = 0; i < RingSize; ++i)
+                    slots[i].pending = false;
                 if (available != VK_NULL_HANDLE && desktop) desktop->ReleaseSwapchain();
                 return false;
             }
