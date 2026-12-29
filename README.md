@@ -96,11 +96,11 @@ Setup asks for the product key and installs Windows into `build\win98-c`. After 
 
 **Your files.** Drive C: is an ordinary folder: `Neo98/C` in your home folder on the Mac, and `build\win98-c` in a Windows build from source. Copy programs and files into it with Finder or File Explorer. **Machine → Choose drive D:…** turns any folder into drive D:. Extra hard disks are folders. An installer copied into the drive's folder shows up in Windows 98 the next time it looks there.
 
-**CDs.** Many games want their CD in the drive. Choose **Machine → Mount ISO or folder as CD-ROM…**, or double-click the CD image in Finder. On Windows the same menu mounts an `.iso` file, a `.cue` sheet, or a folder, and **Eject CD-ROM** takes the disc out. The guest keeps running.
+**CDs.** Many games want their CD in the drive. Choose **Machine → Mount ISO, CUE, NRG or folder as CD-ROM…**, or double-click the CD image in Finder. On Windows the same menu mounts an `.iso` file, a `.cue` sheet, an `.nrg` image, or a folder, and **Eject CD-ROM** takes the disc out. The guest keeps running.
 
 **Seamless mode.** **View → Seamless** hides the Windows desktop and puts every program in its own window.
 
-**Full screen.** **View → Fullscreen** (Control-Command-F) fills the whole screen, up to the camera housing of a MacBook. The menu bar and the Dock stay hidden there, so the top and the bottom of the Windows desktop can be clicked; Control-Shift-M shows the menu bar and hides it again.
+**Full screen.** **View → Fullscreen** (Control-Command-F) fills the whole screen, up to the camera housing of a MacBook. The menu bar and the Dock stay hidden there, so the top and the bottom of the Windows desktop can be clicked; Control-Shift-M shows the menu bar and hides it again. If the text is too small there, choose a smaller screen area with the shape of your screen in Display Properties, on the Settings page: 1152 by 744 instead of 1728 by 1117, for example.
 
 **Refresh rate.** Windows runs at 60 Hz, as games of the time expect. If your monitor shows more, **View → Refresh rate** lets games use it. Set it back to 60 for a game that then runs too fast.
 

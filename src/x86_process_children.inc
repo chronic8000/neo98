@@ -186,17 +186,25 @@ bool Application::HeldByStarter(){
     }
     starter_until=0;return false;
 }
-void Application::PumpChildren(unsigned slices){
+void Application::PumpChildren(unsigned slices,bool yield_on_frame){
     if(pumping_children)return;
     // This entry is a host scheduler boundary. Never recursively run a child
     // on a guest API/callback fiber; the normal Pump caller is outside it.
     pumping_children=true;
     const unsigned saved_pid=User::CurrentProcess(),saved_tid=User::CurrentThread();
-    for(auto &c:children){
+    // Resume after the child that flipped. Finish this pass, including the
+    // root's turn, before revisiting that child. ChildCapacity means the
+    // last slot flipped and the root is next. Unpaced callers scan all slots.
+    static unsigned resume_slot=0;
+    const unsigned frame_at_entry=paced_frame_serial;
+    unsigned slot=yield_on_frame?resume_slot:0;
+    for(;slot<ChildCapacity;++slot){
+        if(yield_on_frame&&paced_frame_serial!=frame_at_entry)break;
+        auto &c=children[slot];
         auto *app=c.app;if(!app)continue;
         if(app->debug_stopped&&app->state!=Exited&&app->state!=Failed)continue;
         if(app->state!=Exited&&app->state!=Failed&&app->HeldByStarter())continue;
-        app->Pump(slices);
+        app->Pump(slices,yield_on_frame);
         if(app->threads[0].done){c.thread_done=true;c.thread_result=app->threads[0].result;}
         if(app->state!=Exited&&app->state!=Failed)continue;
         c.done=true;c.result=app->state==Exited?app->exit_code:0xc0000142u;
@@ -220,6 +228,7 @@ void Application::PumpChildren(unsigned slices){
         app->~Application();FreeProcessStorage(app);
         if(!--c.references)c={};
     }
+    resume_slot=yield_on_frame&&paced_frame_serial!=frame_at_entry?slot:0;
     User::BindTask(saved_pid,saved_tid);pumping_children=false;
 }
 // KERNEL32 ordinal 603. The identity lookup, the handle table and the
@@ -437,7 +446,12 @@ unsigned Application::LaunchChild(const unsigned *a,const char *override_applica
     if(s->startup[2]&&!e.Text(s->startup[2],s->desktop,sizeof s->desktop))return 0;
     if(s->startup[3]&&!e.Text(s->startup[3],s->title,sizeof s->title))return 0;
     if(a[9]){if(!e.Text(a[9],s->directory,sizeof s->directory))return 0;}else strcpy(s->directory,files.current);
-    Files::Session child_files(files.store);unsigned error=child_files.SetDirectory(s->directory);if(error){last_error=error==2||error==3?267:error;return 0;}
+    // A directory without a drive is on the caller's, and one like C:SYSTEM
+    // begins in the caller's directory of that drive: SETUP.EXE of the Worms 2
+    // CD starts \autorun\w2.exe in \autorun\.
+    Files::Session child_files(files.store);strcpy(child_files.current,files.current);
+    memcpy(child_files.directories,files.directories,sizeof files.directories);
+    unsigned error=child_files.SetDirectory(s->directory);if(error){last_error=error==2||error==3?267:error;return 0;}
     const unsigned env=Win98ProcessCommand::Environment(a[8],process_environment);
     for(unsigned i=0;i<sizeof s->environment;++i){
         unsigned v;if(!e.Read8(env+i,v)){last_error=998;return 0;}s->environment[i]=v;
