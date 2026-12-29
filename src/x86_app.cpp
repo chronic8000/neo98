@@ -3121,9 +3121,29 @@ bool Application::NativeProcedure(const char *dll, const char *name, unsigned or
     // Return NULL from GetProcAddress for unknown 3dfx MiniGL / OpenGL ICD exports
     // so games safely skip optional extensions instead of calling an unimplemented stub.
     if (name &&
-        (Equal(dll, OpenGLIcdModule()) || Equal(dll, GlideMiniGlModule()) || Equal(dll, GlideMiniGlAliasModule())) &&
-        OpenGLEntry(name) == ~0u)
-        return false;
+        (Equal(dll, OpenGLIcdModule()) || Equal(dll, GlideMiniGlModule()) || Equal(dll, GlideMiniGlAliasModule())))
+    {
+        const unsigned op_entry = OpenGLEntry(name);
+#ifdef _WIN32
+        if (!Equal(dll, OpenGLIcdModule()) && op_entry == ~0u)
+        {
+            const char *local = getenv("LOCALAPPDATA");
+            char lpath[260];
+            if (local && *local)
+                snprintf(lpath, sizeof lpath, "%s\\Neo98\\Logs\\3dfxvgl.log", local);
+            else
+                snprintf(lpath, sizeof lpath, "build\\Logs\\3dfxvgl.log");
+            if (FILE *lf = fopen(lpath, "a"))
+            {
+                fprintf(lf, "GPA %s!%s -> MISSING\n", dll, name);
+                fflush(lf);
+                fclose(lf);
+            }
+        }
+#endif
+        if (op_entry == ~0u)
+            return false;
+    }
     // `requested` and not `name`: an import by ordinal carries the label
     // "ordinal_N", and the session directory has to see the same label that
     // the lookup above searches for.

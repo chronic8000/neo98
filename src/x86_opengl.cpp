@@ -57,7 +57,9 @@ enum Entry : unsigned
     WglCreateContext, WglCreateLayerContext, WglDeleteContext, WglMakeCurrent,
     WglGetProcAddress, WglSwapBuffers, WglDescribePixelFormat, WglSetPixelFormat,
     WglChoosePixelFormat, WglGetPixelFormat, WglGetCurrentContext, WglGetCurrentDC,
-    WglShareLists, WglCopyContext, WglSwapLayerBuffers
+    WglShareLists, WglCopyContext, WglSwapLayerBuffers,
+    WglDescribeLayerPlane, WglGetLayerPaletteEntries, WglRealizeLayerPalette,
+    WglSetLayerPaletteEntries, WglUseFontBitmapsA, WglUseFontOutlinesA
 };
 // The exports with their stack words, as the Windows NT DDK declares them.
 constexpr struct { const char *name; Entry entry; unsigned words; } Entries[] = {
@@ -78,6 +80,12 @@ constexpr struct { const char *name; Entry entry; unsigned words; } Entries[] = 
     {"wglGetCurrentContext", WglGetCurrentContext, 0}, {"wglGetCurrentDC", WglGetCurrentDC, 0},
     {"wglShareLists", WglShareLists, 2}, {"wglCopyContext", WglCopyContext, 3},
     {"wglSwapLayerBuffers", WglSwapLayerBuffers, 2},
+    {"wglDescribeLayerPlane", WglDescribeLayerPlane, 5},
+    {"wglGetLayerPaletteEntries", WglGetLayerPaletteEntries, 5},
+    {"wglRealizeLayerPalette", WglRealizeLayerPalette, 3},
+    {"wglSetLayerPaletteEntries", WglSetLayerPaletteEntries, 5},
+    {"wglUseFontBitmapsA", WglUseFontBitmapsA, 4},
+    {"wglUseFontOutlinesA", WglUseFontOutlinesA, 8},
 };
 constexpr auto &Extensions = OpenGL::Extensions;
 // The pixel formats of the driver. OPENGL32 numbers them first, before its
@@ -628,6 +636,13 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
     case WglCopyContext:
     case WglSwapLayerBuffers:
         return 1;
+    case WglDescribeLayerPlane:
+    case WglGetLayerPaletteEntries:
+    case WglRealizeLayerPalette:
+    case WglSetLayerPaletteEntries:
+    case WglUseFontBitmapsA:
+    case WglUseFontOutlinesA:
+        return 0;
     case DrvCopyContext:
     case DrvDescribeLayerPlane:
     case DrvSetLayerPaletteEntries:
