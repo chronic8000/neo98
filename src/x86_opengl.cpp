@@ -398,7 +398,7 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
     const unsigned thread = threads[current_thread].id;
     OpenGLGuest queued(*this, st.strings);
     queued.Drain(thread);
-    if (entry == OpenGLBatch::FlushEntry || state == Failed) return 0;
+    if (entry == OpenGLBatch::FlushEntry || entry == ~0u || state == Failed) return 0;
     // A gl* function: the context current on this thread.
     if (entry < Win98OpenGL::DispatchCount || OpenGL::ExtensionFor(entry))
     {

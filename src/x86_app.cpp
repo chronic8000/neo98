@@ -3118,6 +3118,12 @@ bool Application::NativeProcedure(const char *dll, const char *name, unsigned or
         *address = data;
         return true;
     }
+    // Return NULL from GetProcAddress for unknown 3dfx MiniGL / OpenGL ICD exports
+    // so games safely skip optional extensions instead of calling an unimplemented stub.
+    if (name &&
+        (Equal(dll, OpenGLIcdModule()) || Equal(dll, GlideMiniGlModule()) || Equal(dll, GlideMiniGlAliasModule())) &&
+        OpenGLEntry(name) == ~0u)
+        return false;
     // `requested` and not `name`: an import by ordinal carries the label
     // "ordinal_N", and the session directory has to see the same label that
     // the lookup above searches for.
