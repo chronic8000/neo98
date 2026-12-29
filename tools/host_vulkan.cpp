@@ -775,11 +775,7 @@ class Vulkan final : public Gpu::Backend
     }
     bool StartCommand()
     {
-        if (!Wait())
-            return false;
-        if (submitted && (submitted & 1023) == 0 && !Good(vkResetCommandPool(device, pool, 0), "command pool reset"))
-            return false;
-        if (!Good(vkResetCommandBuffer(command, 0), "command reset") ||
+        if (!Wait() || !Good(vkResetCommandBuffer(command, 0), "command reset") ||
             !Good(vkResetFences(device, 1, &fence), "fence reset"))
             return false;
         VkCommandBufferBeginInfo info{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
@@ -1592,8 +1588,16 @@ class Vulkan final : public Gpu::Backend
         vkEnumeratePhysicalDevices(instance, &count, nullptr);
         std::vector<VkPhysicalDevice> devices(count);
         vkEnumeratePhysicalDevices(instance, &count, devices.data());
+        const char *wanted_device = getenv("NEO98_VULKAN_DEVICE");
         for (auto candidate : devices)
         {
+            if (wanted_device && *wanted_device)
+            {
+                VkPhysicalDeviceProperties p{};
+                vkGetPhysicalDeviceProperties(candidate, &p);
+                if (!strstr(p.deviceName, wanted_device))
+                    continue;
+            }
             VkPhysicalDeviceFeatures f;
             vkGetPhysicalDeviceFeatures(candidate, &f);
             if (!f.shaderClipDistance)
