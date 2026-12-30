@@ -113,9 +113,15 @@ def main():
     if args.build_only:
         from native_app import build_host
         print(f'Host {target}, GPU {gpu}: {build_host(vulkan=gpu == "vulkan")}', flush=True)
-        if target == 'linux-x64':
+        if target.startswith('linux-'):
             from native_app import build_kms_host
             print(f'KMS host: {build_kms_host(vulkan=gpu == "vulkan")}', flush=True)
+            if gpu == 'vulkan':
+                from build_shaderc import usable
+                if not usable():
+                    print('Direct3D runs without pixel and vertex shaders: libshaderc.so.1 is missing or does not '
+                          'load (the package of Debian 12 does not). python3 tools/build_shaderc.py builds one.',
+                          file=sys.stderr, flush=True)
         return 0
     folder = win98_c.require()
     drives = []
@@ -189,8 +195,8 @@ def main():
         command.append('--seamless')
     if args.no_seamless:
         command.append('--no-seamless')
-    platform = 'Linux x64' if sys.platform.startswith('linux') else 'Windows ARM64' if sys.platform == 'win32' else 'macOS'
-    menu_hint = 'Use the Machine menu for restart, media and reports.'
+    platform = {'linux-x64': 'Linux x64', 'linux-arm64': 'Linux ARM64', 'rpi5': 'Linux ARM64 (Raspberry Pi 5)', 'windows-arm64': 'Windows ARM64'}.get(target, 'macOS')
+    menu_hint = 'Ctrl+Shift+M opens the machine menu.' if sys.platform.startswith('linux') else 'Use the Machine menu for restart, media and reports.'
     print(hint if args.exe else
           f"Windows 98 {entry['window']} in a {platform} host window. {menu_hint} Close the window to exit.", flush=True)
     if not args.ram_drive and machine_runs(args.drive_c or folder):

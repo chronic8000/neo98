@@ -39,6 +39,17 @@
 #include <windows.h>
 #endif
 
+// What this host calls itself: in its title, its help and its crash reports.
+#if defined(__x86_64__)
+#define NEO98_LINUX_SHORT "Linux x64"
+#define NEO98_LINUX_NAME "Linux x64, native x86 execution"
+#define NEO98_LINUX_ENGINE "linux-x64-native"
+#else
+#define NEO98_LINUX_SHORT "Linux ARM64"
+#define NEO98_LINUX_NAME "Linux ARM64, x86 code translated by FEX and Unicorn"
+#define NEO98_LINUX_ENGINE "linux-arm64-fex"
+#endif
+
 namespace LinuxHost
 {
 struct Options
@@ -175,7 +186,7 @@ inline void Help(bool window)
 #ifdef _WIN32
     printf("Neo98 on Windows ARM64, FEX and Unicorn\n"
 #else
-    printf("Neo98 on Linux x64, native x86 execution\n"
+    printf("Neo98 on " NEO98_LINUX_NAME "\n"
 #endif
            "Usage: %s --exe 'C:\\WINDOWS\\NOTEPAD.EXE' [options]\n"
            "  --drive-c FOLDER       Drive C:; defaults to NEO98_WIN98_ROOT or build/win98-c\n"
@@ -298,7 +309,13 @@ class Session
     void Stop()
     {
         CdAudio::ResetAll();
-        if (app) { X86::Application::TerminateChildren(0); app.reset(); }
+        if (app)
+        {
+            X86::Application::TerminateChildren(0); app.reset();
+            // What the drives still hold back goes to the disk while they are
+            // there: the host leaves without their destructors (main).
+            Files::System().Flush();
+        }
 #ifdef NEO98_WITH_DOSBOX
         HostDosVm::Uninstall();
 #endif
@@ -535,7 +552,7 @@ class Session
 #ifdef _WIN32
                              "windows-arm64",
 #else
-                             "linux-x64-native",
+                             NEO98_LINUX_ENGINE,
 #endif
                              argc, argv);
         process.CollectCrashReport(*report); int width, height; User::PixelsSize(width, height); char path[1024];

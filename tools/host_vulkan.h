@@ -23,6 +23,10 @@ bool AttachScreen(unsigned width, unsigned height, const unsigned long long *lay
 void Detach();
 void ReleaseSwapchain();
 bool CanPresent(const unsigned char *bits);
+// The gamma of the display, on every picture Present and Draw show.
+void SetGamma(float gamma);
+// Another number for every picture the GPU drew at `bits`; 0 without one.
+unsigned long long PictureSerial(const unsigned char *bits);
 bool Present(const unsigned char *bits, int width, int height, int canvas_width = 0, int canvas_height = 0);
 bool PresentPixels(const unsigned char *bits, int src_width, int src_height, int out_width, int out_height);
 bool Failed();

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-or-later
-"""Build the pinned FEXCore for the macOS arm64 host, with the NEO98 patches.
+"""Build the pinned FEXCore for the ARM64 hosts, macOS and Linux, with the NEO98 patches.
 
 FEXCore is the second x86 engine behind X86::Cpu. This script downloads the revisions pinned in
 fex/dependencies.json into build/fex-host/downloads, checks their sha256,
@@ -9,8 +9,8 @@ and builds only the FEXCore static libraries into build/fex-host/build.
 build/fex-host belongs to the worktree it lies in; it is never shared.
 
 The build is skipped while the stamp matches: same pins, same patches, same
-compatibility headers, same compiler and CMake arguments. Only the macOS host
-uses it.
+compatibility headers, same compiler and CMake arguments. The hosts of Linux
+x64 do not use it.
 
     build/analysis-venv/bin/python tools/build_fex_host.py [--force] [--jobs N]
 """
@@ -51,7 +51,8 @@ BUILD = OUT / 'build'
 # The libraries a runner links, in link order.
 LIBRARIES = ['FEXCore/Source/libFEXCore.a', 'FEXCore/Source/libFEXCore_Base.a', 'FEXCore/Source/libJemallocDummy.a',
              'External/fmt/libfmt.a', 'External/xxhash/cmake_unofficial/libxxhash.a',
-             'External/SoftFloat-3e/libsoftfloat_3e.a', 'External/cephes/libcephes_128bit.a',
+             # cephes calls SoftFloat, and the linker of Linux reads an archive once.
+             'External/cephes/libcephes_128bit.a', 'External/SoftFloat-3e/libsoftfloat_3e.a',
              'External/tiny-json/libtiny-json.a']
 # MinGW FEX links the system xxhash and its own JemallocLibs, not the dummy.
 WINDOWS_LIBRARIES = ['FEXCore/Source/libFEXCore.a', 'FEXCore/Source/libFEXCore_Base.a',
@@ -75,24 +76,31 @@ def system_xxhash():
 TARGETS = [path for path in LIBRARIES]
 
 
+MACOS = sys.platform == 'darwin'
+
+
+def compatibility_flags():
+    """The Linux headers FEXCore expects, where the system has none."""
+    return ['-idirafter', str(COMPAT), '-include', str(COMPAT / 'fex_darwin_prelude.h')] if MACOS else []
+
+
 def cmake_arguments():
     if sys.platform == 'win32':
         prelude = 'fex_windows_prelude.h'
         cxx_flags = f'-idirafter {COMPAT} -include {COMPAT / prelude} -ffixed-x18'
         c_flags = '-ffixed-x18'
-        # Clang names the Snapdragon X core oryon-1; windows-arm64 is not an -mcpu.
         tune = 'oryon-1'
-    elif sys.platform == 'darwin':
-        prelude = 'fex_darwin_prelude.h'
-        cxx_flags = f'-idirafter {COMPAT} -include {COMPAT / prelude} -ffixed-x18'
+    elif MACOS:
+        cxx_flags = ' '.join(compatibility_flags()) + ' -ffixed-x18'
         c_flags = '-ffixed-x18'
         tune = 'apple-m1'
     else:
-        # Native Linux ARM64 (glibc): no compat prelude and x18 is not reserved.
+        # On Linux ARM64, plain ARMv8.0 ('none') supports Raspberry Pi 4, and
+        # 'cortex-a76' tunes for Raspberry Pi 5 (--target rpi5 / NEO98_RPI5=1).
         cxx_flags = ''
         c_flags = ''
-        tune = 'cortex-a76' if is_rpi5_host() else 'generic'
-    args = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DBUILD_THUNKS=OFF',
+        tune = 'cortex-a76' if is_rpi5_host() else 'none'
+    return ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DBUILD_THUNKS=OFF',
             '-DBUILD_FEXCONFIG=OFF', '-DBUILD_FEX_LINUX_TESTS=OFF', '-DBUILD_STEAM_SUPPORT=OFF',
             '-DENABLE_FEX_ALLOCATOR=OFF', '-DENABLE_JEMALLOC_GLIBC_ALLOC=OFF', '-DENABLE_ASSERTIONS=OFF',
             '-DENABLE_VIXL_DISASSEMBLER=OFF', '-DENABLE_VIXL_SIMULATOR=OFF', '-DENABLE_CCACHE=OFF',
@@ -103,12 +111,10 @@ def cmake_arguments():
             f'-DTUNE_CPU={tune}',
             # Plain objects, not LTO bitcode: every runner links FEXCore, and
             # bitcode ties the link to the exact LLVM that compiled it.
-            '-DENABLE_LTO=OFF']
-    if cxx_flags:
-        args.append(f'-DCMAKE_CXX_FLAGS={cxx_flags}')
-    if c_flags:
-        args.append(f'-DCMAKE_C_FLAGS={c_flags}')
-    return args
+            '-DENABLE_LTO=OFF',
+            *([f'-DCMAKE_CXX_FLAGS={cxx_flags}'] if cxx_flags else []),
+            *([f'-DCMAKE_C_FLAGS={c_flags}'] if c_flags else []),
+            *(['-DNEO98_LIBRARY_ONLY=ON', '-DCMAKE_CXX_SCAN_FOR_MODULES=OFF'] if sys.platform.startswith('linux') else [])]
 
 
 def include_directories():
@@ -119,9 +125,10 @@ def include_directories():
 
 def compile_flags():
     flags = ['-std=gnu++20', '-DARCHITECTURE_arm64=1', '-DFEX_DISABLE_TELEMETRY=1']
-    if sys.platform in ('darwin', 'win32'):
-        prelude = 'fex_windows_prelude.h' if sys.platform == 'win32' else 'fex_darwin_prelude.h'
-        flags += ['-ffixed-x18', '-idirafter', str(COMPAT), '-include', str(COMPAT / prelude)]
+    if sys.platform == 'win32':
+        flags += ['-ffixed-x18', '-idirafter', str(COMPAT), '-include', str(COMPAT / 'fex_windows_prelude.h')]
+    elif MACOS:
+        flags += ['-ffixed-x18', *compatibility_flags()]
     elif is_rpi5_host():
         flags += ['-mcpu=cortex-a76']
     return [*flags, *[f'-I{d}' for d in include_directories()]]
@@ -295,7 +302,10 @@ def prepare_source():
     for patch in sorted(PATCHES.glob('*.patch')):
         if sys.platform != 'darwin' and patch.name.startswith('0001-'):
             continue
-        applied = subprocess.run(['patch', '-p1', '--forward', '--silent', '-i', str(patch)], cwd=SOURCE)
+        if sys.platform == 'win32' and patch.name == '0019-linux-host.patch':
+            continue
+        patch_exe = shutil.which('patch') or (r'C:\msys64\usr\bin\patch.exe' if sys.platform == 'win32' else 'patch')
+        applied = subprocess.run([patch_exe, '-p1', '--forward', '--silent', '-i', str(patch)], cwd=SOURCE)
         if applied.returncode and not (sys.platform == 'win32' and patch.name.startswith(('0002-', '0009-'))):
             raise subprocess.CalledProcessError(applied.returncode, applied.args)
     if sys.platform == 'win32':

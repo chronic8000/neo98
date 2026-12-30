@@ -14,6 +14,12 @@
 #define NEO98_VULKAN_SHADERS_HEADER "../build/generated/vulkan_shaders.h"
 #endif
 #include NEO98_VULKAN_SHADERS_HEADER
+// Where tools/build_shaderc.py puts the library, in the build folder
+#ifdef __aarch64__
+#define OWN_SHADERC "toolchain/usr/lib/aarch64-linux-gnu/libshaderc.so.1"
+#else
+#define OWN_SHADERC "toolchain/usr/lib/x86_64-linux-gnu/libshaderc.so.1"
+#endif
 namespace HostVulkan::Program
 {
 namespace
@@ -45,7 +51,7 @@ struct Compiler
     bool Open()
     {
         const char *path = getenv("NEO98_SHADERC_LIBRARY");
-        std::string packaged;
+        std::string packaged, built;
 #ifdef __linux__
         if (!path)
         {
@@ -54,6 +60,8 @@ struct Compiler
             {
                 const auto candidate = std::filesystem::path(executable).parent_path() / "../lib/neo98/libshaderc.so.1";
                 if (std::filesystem::is_regular_file(candidate)) { packaged = candidate.string(); path = packaged.c_str(); }
+                // Of tools/build_shaderc.py, for a host in build/native-app
+                built = (std::filesystem::path(executable).parent_path() / ".." / OWN_SHADERC).string();
             }
         }
 #endif
@@ -63,9 +71,10 @@ struct Compiler
             library = dlopen("C:\\msys64\\clangarm64\\bin\\libshaderc_shared.dll", RTLD_NOW | RTLD_LOCAL);
 #else
         library = dlopen(path ? path : "libshaderc.so.1", RTLD_NOW | RTLD_LOCAL);
+        if (!library && !path && !built.empty())
+            library = dlopen(built.c_str(), RTLD_NOW | RTLD_LOCAL);
         if (!library && !path)
-            library =
-                dlopen("build/toolchain/usr/lib/x86_64-linux-gnu/libshaderc.so.1", RTLD_NOW | RTLD_LOCAL);
+            library = dlopen("build/" OWN_SHADERC, RTLD_NOW | RTLD_LOCAL);
 #endif
         if (!library)
             return false;
