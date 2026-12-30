@@ -11,9 +11,10 @@ import sys
 import tarfile
 from native_app import ROOT, build_host, build_fast, build_kms_host, native_x64, with_host_media
 from build_dosbox_pure import core_dylib
+from included_soundfont import install as install_soundfont
 from mac_app import write_release
 
-SETUP_FILES = ('linux_setup.py', 'setup_win98.py', 'win98_import.py', 'win98_c.py', 'win98_folder.py', 'win98_short_names.py',
+SETUP_FILES = ('linux_setup.py', 'setup_win98.py', 'direct_setup.py', 'win98_import.py', 'win98_c.py', 'win98_folder.py', 'win98_short_names.py',
                'win98_time_zone.py', 'win98_glide_driver.py', 'win98_first_boot.py', 'win98_cabs.py', 'win98_iso.py', 'win98_source.py', 'win98_boot.py',
                'import_registry.py', 'provenance.py', 'win98_isos.json', 'update_app.py')
 LAUNCHER = r'''#!/bin/sh
@@ -208,11 +209,13 @@ def package(no_build=False, *, release=False, image=False):
 
     for name in SETUP_FILES: shutil.copy2(ROOT / 'tools' / name, scripts / name)
     shutil.copytree(ROOT / 'tools/freedos_boot', scripts / 'freedos_boot')
+    shutil.copytree(ROOT / 'tools/direct_setup', scripts / 'direct_setup', ignore=shutil.ignore_patterns('__pycache__'))
     for name in ('NEO98HW.EXE', 'NEO98CAP.DRV', 'NEO98FF.DLL', 'CAMERA.EXE', 'CAMERA.LNK'):
         shutil.copy2(ROOT / 'build/host-devices' / name, staging / 'usr/share/neo98' / name)
     for name in (('MEDIACTR.EXE', 'MEDIACTR.LNK', 'service.neo98')
                  if with_host_media() else ()):
         (shutil.copytree if name == 'service.neo98' else shutil.copy2)(ROOT / 'build/host-media' / name, staging / 'usr/share/neo98' / name)
+    install_soundfont(staging / 'usr/share/neo98', release)
     write_release(staging / 'usr/share/neo98', 'linux-x64')
     shutil.copy2(ROOT / 'tools/linux_desktop_install.py', staging / 'usr/share/neo98/linux_desktop_install.py')
     launcher = staging / 'AppRun'; launcher.write_text(LAUNCHER); launcher.chmod(0o755)
@@ -236,7 +239,8 @@ def package(no_build=False, *, release=False, image=False):
         'This package contains no Windows files.\n'
         'This package is distributed under the GNU GPL version 3 (LICENSES/GPL-3.0.txt),\n'
         'because it includes shaderc (Apache 2.0). Neo98 itself is licensed under the\n'
-        'GPL version 2 or later (COPYING). THIRD_PARTY.md lists all components.\n\n'
+        'GPL version 2 or later (COPYING). The separate programs of the setup toolkit and the\n'
+        'SoundFont keep their own licenses. THIRD_PARTY.md lists all components.\n\n'
         'The graphical host needs a desktop with GTK 3 and X11 or XWayland, and a Vulkan driver for 3D.\n'
         'Wayland sessions use XWayland by default.\n'
         'The legacy native Wayland output requires SDL_VIDEODRIVER=wayland.\n'

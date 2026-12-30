@@ -32,6 +32,7 @@
 #include "host_volume.h"
 #include "host_cd_image.h"
 #include "host_settings.h"
+#include "host_soundfont.h"
 #ifdef NEO98_WITH_DOSBOX
 #include "host_dos_vm.h"
 #endif
@@ -1229,12 +1230,18 @@ int main(int argc, char **argv)
             {
                 char path[1024] = {};
                 if (neo98_win_pick_soundfont(window, path, sizeof path))
-                    Sound::SetSoundFont(path);
+                {
+                    std::string sf_err;
+                    HostSoundFont::Choose(path, sf_err);
+                }
                 break;
             }
             case NEO98_WIN_MIDI_BUILTIN:
-                Sound::SetSoundFont(nullptr);
+            {
+                std::string sf_err;
+                HostSoundFont::Choose("", sf_err);
                 break;
+            }
             default:
                 if (command >= NEO98_WIN_AUDIO_OUT_BASE && command < NEO98_WIN_AUDIO_OUT_BASE + 65)
                 {

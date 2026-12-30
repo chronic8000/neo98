@@ -17,7 +17,7 @@ import build_dosbox_pure as core
 # REVIEWED is the key the states carry, SOURCES the one of the sources, which
 # also changes when the states stay readable (core.COMPATIBLE_KEYS).
 REVIEWED = {'darwin': '7730e2d0f87a', 'linux': 'fbe7d185adee'}[sys.platform]
-SOURCES = {'darwin': 'c7445d6a1617', 'linux': 'e52aa02f2b6d'}[sys.platform]
+SOURCES = {'darwin': 'df51cc90ff91', 'linux': 'dd4dd87af7bb'}[sys.platform]
 
 
 class ArchiveIdentity(unittest.TestCase):
