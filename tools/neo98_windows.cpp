@@ -749,6 +749,7 @@ static LONG WINAPI LogUnhandledException(EXCEPTION_POINTERS *pointers)
     const bool has_mbi = addr && VirtualQuery(reinterpret_cast<LPCVOID>(addr), &mbi, sizeof mbi) == sizeof mbi;
     if (FILE *f = fopen(path, "a"))
     {
+#if defined(_M_ARM64) || defined(__aarch64__)
         fprintf(f,
                 "UNHANDLED code=0x%08lx op=%s pc=0x%llx (%s+0x%llx) addr=0x%llx mbi_state=0x%lx mbi_prot=0x%lx "
                 "x0=0x%llx x8=0x%llx x10=0x%llx lr=0x%llx sp=0x%llx fp=0x%llx x25=0x%llx\n",
@@ -764,6 +765,24 @@ static LONG WINAPI LogUnhandledException(EXCEPTION_POINTERS *pointers)
                 static_cast<unsigned long long>(ctx->Sp),
                 static_cast<unsigned long long>(ctx->Fp),
                 static_cast<unsigned long long>(ctx->X25));
+#else
+        fprintf(f,
+                "UNHANDLED code=0x%08lx op=%s rip=0x%llx (%s+0x%llx) addr=0x%llx mbi_state=0x%lx mbi_prot=0x%lx "
+                "rax=0x%llx rbx=0x%llx rcx=0x%llx rdx=0x%llx rsp=0x%llx rbp=0x%llx rsi=0x%llx rdi=0x%llx\n",
+                static_cast<unsigned long>(rec->ExceptionCode), op,
+                static_cast<unsigned long long>(ctx->Rip), mod_name, static_cast<unsigned long long>(mod_offset),
+                static_cast<unsigned long long>(addr),
+                static_cast<unsigned long>(has_mbi ? mbi.State : 0),
+                static_cast<unsigned long>(has_mbi ? mbi.Protect : 0),
+                static_cast<unsigned long long>(ctx->Rax),
+                static_cast<unsigned long long>(ctx->Rbx),
+                static_cast<unsigned long long>(ctx->Rcx),
+                static_cast<unsigned long long>(ctx->Rdx),
+                static_cast<unsigned long long>(ctx->Rsp),
+                static_cast<unsigned long long>(ctx->Rbp),
+                static_cast<unsigned long long>(ctx->Rsi),
+                static_cast<unsigned long long>(ctx->Rdi));
+#endif
         fflush(f);
         fclose(f);
     }
