@@ -6,7 +6,7 @@ from pathlib import Path
 import platform
 import sys
 
-TARGETS = ('auto', 'macos-arm64', 'linux-x64', 'linux-arm64', 'rpi5', 'windows-arm64')
+TARGETS = ('auto', 'macos-arm64', 'linux-x64', 'linux-arm64', 'rpi5', 'windows-arm64', 'windows-x64')
 LINUX = ('linux-x64', 'linux-arm64', 'rpi5')
 GPUS = ('auto', 'metal', 'vulkan', 'none')
 
@@ -37,7 +37,8 @@ def resolve(target='auto', gpu='auto', *, cli=False):
     local = ('linux-x64' if sys.platform == 'linux' and machine in ('x86_64', 'amd64') else
              'linux-arm64' if sys.platform == 'linux' and machine in ('arm64', 'aarch64') else
              'macos-arm64' if sys.platform == 'darwin' and machine in ('arm64', 'aarch64') else
-             'windows-arm64' if sys.platform == 'win32' and machine in ('arm64', 'aarch64') else None)
+             'windows-arm64' if sys.platform == 'win32' and machine in ('arm64', 'aarch64') else
+             'windows-x64' if sys.platform == 'win32' and machine in ('x86_64', 'amd64') else None)
     if target not in TARGETS or gpu not in GPUS:
         raise RuntimeError('Unknown host target or GPU backend')
     if sys.platform == 'linux' and (machine.startswith('armv') or local == 'linux-arm64' and sys.maxsize <= 2 ** 32):
@@ -45,7 +46,7 @@ def resolve(target='auto', gpu='auto', *, cli=False):
         raise RuntimeError('This is a 32-bit system. On a Raspberry Pi install the 64-bit Raspberry Pi OS '
                            '(docs/RASPBERRY-PI.md)')
     if local is None:
-        raise RuntimeError('The host requires macOS ARM64, Linux x86_64, Linux ARM64 (including Raspberry Pi 4/5) or Windows ARM64')
+        raise RuntimeError('The host requires macOS ARM64, Linux x86_64, Linux ARM64 (including Raspberry Pi 4/5), Windows ARM64 or Windows x64')
     if target == 'rpi5':
         if local != 'linux-arm64':
             raise RuntimeError(f'--target rpi5 cannot build on {sys.platform} {machine}; requires Linux ARM64')
@@ -58,7 +59,7 @@ def resolve(target='auto', gpu='auto', *, cli=False):
         if gpu not in ('auto', 'none'):
             raise RuntimeError('The CLI build has no GPU backend; use --gpu none or omit --gpu')
         return selected_target, 'none'
-    vulkan_targets = ('linux-x64', 'linux-arm64', 'rpi5', 'windows-arm64')
+    vulkan_targets = ('linux-x64', 'linux-arm64', 'rpi5', 'windows-arm64', 'windows-x64')
     selected = gpu if gpu != 'auto' else os.environ.get('NEO98_GPU') or (
         'vulkan' if selected_target in vulkan_targets else 'metal')
     allowed = ('vulkan', 'none') if selected_target in vulkan_targets else ('metal', 'none')
@@ -72,6 +73,6 @@ def configure(target='auto', gpu='auto', *, cli=False):
     os.environ['NEO98_GPU'] = gpu
     if target == 'rpi5' or (target == 'linux-arm64' and 'NEO98_RPI5' not in os.environ and is_rpi5_hardware()):
         os.environ['NEO98_RPI5'] = '1'
-    if target in (*LINUX, 'windows-arm64'):
+    if target in (*LINUX, 'windows-arm64', 'windows-x64'):
         os.environ['NEO98_WITH_VULKAN'] = '1' if gpu == 'vulkan' else '0'
     return target, gpu

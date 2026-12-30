@@ -26,7 +26,9 @@ FLAGS = ['-std=c++17', '-O1', '-g', '-Werror=implicit-fallthrough']
 if sys.platform != 'win32':
     FLAGS += ['-fsanitize=address,undefined']
 else:
-    FLAGS += ['-ffixed-x18', '-D_WIN32_WINNT=0x0A00', '-Wno-c++11-narrowing', '-I', str(ROOT / 'src/win32'),
+    if platform.machine().lower() in ('arm64', 'aarch64'):
+        FLAGS += ['-ffixed-x18']
+    FLAGS += ['-D_WIN32_WINNT=0x0A00', '-Wno-c++11-narrowing', '-I', str(ROOT / 'src/win32'),
               '-I', str(ROOT / 'src/win32/include'), '-include', str(ROOT / 'src/win32/neo98_win32_prelude.h')]
 
 
@@ -140,9 +142,27 @@ def linux_host():
     return native_x64() or linux_arm64()
 
 
+def windows_arm64():
+    return sys.platform == 'win32' and platform.machine().lower() in ('arm64', 'aarch64')
+
+
+def windows_x64():
+    return sys.platform == 'win32' and platform.machine().lower() in ('x86_64', 'amd64')
+
+
+def windows_msys_bin():
+    default = Path(r'C:\msys64\clangarm64\bin' if windows_arm64() else r'C:\msys64\clang64\bin')
+    if default.is_dir():
+        return default
+    py_dir = Path(sys.executable).parent
+    if py_dir.is_dir():
+        return py_dir
+    return default
+
+
 def has_fex():
     """Whether 32-bit processes run on FEXCore here (fex_objects)."""
-    return (sys.platform in ('darwin', 'win32') or linux_arm64()) and os.environ.get('NEO98_WITH_FEX') != '0'
+    return (sys.platform == 'darwin' or windows_arm64() or linux_arm64()) and os.environ.get('NEO98_WITH_FEX') != '0'
 
 
 def fiber_source():
@@ -419,7 +439,7 @@ def test_engines():
     names are values of NEO98_CPU (src/x86_cpu.cpp, ProcessCpuBackend)."""
     if native_x64():
         return ('native',)
-    if sys.platform in ('darwin', 'win32') or linux_arm64():
+    if sys.platform == 'darwin' or windows_arm64() or linux_arm64():
         return ('fex', 'unicorn')
     return ('unicorn',)
 
@@ -578,7 +598,9 @@ def build_test(source, name, *, prepare_assets=True, dos_vm=False, vulkan=None):
 
 FAST_FLAGS = ['-std=c++17', '-O2', '-g', '-Werror=implicit-fallthrough', *MACOS_SDK_FLAGS]
 if sys.platform == 'win32':
-    FAST_FLAGS += ['-ffixed-x18', '-D_WIN32_WINNT=0x0A00', '-Wno-c++11-narrowing', '-I', str(ROOT / 'src/win32'),
+    if windows_arm64():
+        FAST_FLAGS += ['-ffixed-x18']
+    FAST_FLAGS += ['-D_WIN32_WINNT=0x0A00', '-Wno-c++11-narrowing', '-I', str(ROOT / 'src/win32'),
                    '-I', str(ROOT / 'src/win32/include'), '-include', str(ROOT / 'src/win32/neo98_win32_prelude.h')]
 if native_x64():
     FLAGS += ['-DNEO98_NO_UNICORN']
@@ -811,14 +833,15 @@ def windows_sdl_flags():
 def publish_windows_runtime(binary):
     """SDL2 and Unicorn sit beside the host; the loader looks there first."""
     folder = Path(binary).parent
-    copies = [Path(r'C:\msys64\clangarm64\bin\SDL2.dll'),
-              Path(r'C:\msys64\clangarm64\bin\SDL3.dll'),
-              Path(r'C:\msys64\clangarm64\bin\libiconv-2.dll'),
-              Path(r'C:\msys64\clangarm64\bin\libc++.dll'),
-              Path(r'C:\msys64\clangarm64\bin\libunwind.dll'),
-              Path(r'C:\msys64\clangarm64\bin\libwinpthread-1.dll'),
-              Path(r'C:\msys64\clangarm64\bin\libz-1.dll'),
-              Path(r'C:\msys64\clangarm64\bin\libshaderc_shared.dll'),
+    msys_bin = windows_msys_bin()
+    copies = [msys_bin / 'SDL2.dll',
+              msys_bin / 'SDL3.dll',
+              msys_bin / 'libiconv-2.dll',
+              msys_bin / 'libc++.dll',
+              msys_bin / 'libunwind.dll',
+              msys_bin / 'libwinpthread-1.dll',
+              msys_bin / 'libz-1.dll',
+              msys_bin / 'libshaderc_shared.dll',
               ROOT / 'build/dosbox-pure-host/lib/dosbox-pure.dll']
     unicorn = unicorn_library()
     if unicorn:

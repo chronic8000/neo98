@@ -90,7 +90,9 @@ if sys.platform.startswith('linux') or sys.platform == 'win32':
     FLAGS += ['-fPIC']
 if sys.platform == 'win32':
     DYLIB_NAME = 'dosbox-pure.dll'
-    FLAGS += ['-ffixed-x18', '-DWIN32', '-D_WIN32', '-include', str(ROOT / 'tools/dosbox_windows_prelude.h')]
+    if platform.machine().lower() in ('arm64', 'aarch64'):
+        FLAGS += ['-ffixed-x18']
+    FLAGS += ['-DWIN32', '-D_WIN32', '-include', str(ROOT / 'tools/dosbox_windows_prelude.h')]
 
 
 def replace_once(text, marker, replacement):

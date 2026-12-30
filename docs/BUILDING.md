@@ -322,6 +322,29 @@ fullscreen. Ctrl+Shift+M pauses the machine. A game that captures the mouse
 keeps looking past the edge of the window. Ctrl+Alt, or **Machine → Release
 mouse**, gives the pointer back; a click in the window takes it again.
 
+### Windows 10/11 x64 (`windows-x64`)
+
+On x64 Windows, Neo98 uses the **Unicorn** CPU backend (FEXCore is ARM64-only)
+and **Vulkan** for 3D. Open the MSYS2 **CLANG64** shell and install the x64
+equivalents:
+
+```sh
+pacman -S mingw-w64-clang-x86_64-clang mingw-w64-clang-x86_64-cmake \
+    mingw-w64-clang-x86_64-ninja mingw-w64-clang-x86_64-python \
+    mingw-w64-clang-x86_64-sdl2-compat mingw-w64-clang-x86_64-pkgconf \
+    mingw-w64-clang-x86_64-vulkan-headers mingw-w64-clang-x86_64-vulkan-loader \
+    mingw-w64-clang-x86_64-shaderc mingw-w64-clang-x86_64-qemu \
+    mingw-w64-clang-x86_64-cabextract mingw-w64-clang-x86_64-tesseract-ocr \
+    mingw-w64-ucrt-x86_64-mtools git
+```
+
+Then build and run from the repository folder:
+
+```sh
+C:/msys64/clang64/bin/python.exe neo98.py build --target windows-x64
+C:/msys64/clang64/bin/python.exe neo98.py run --target windows-x64
+```
+
 ```sh
 C:/msys64/clangarm64/bin/python.exe neo98.py run --drive "D=C:/path/to/folder" --cdrom C:/path/to/game.iso
 C:/msys64/clangarm64/bin/python.exe tools/package_windows.py

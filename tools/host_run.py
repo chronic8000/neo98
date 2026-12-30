@@ -195,7 +195,7 @@ def main():
         command.append('--seamless')
     if args.no_seamless:
         command.append('--no-seamless')
-    platform = {'linux-x64': 'Linux x64', 'linux-arm64': 'Linux ARM64', 'rpi5': 'Linux ARM64 (Raspberry Pi 5)', 'windows-arm64': 'Windows ARM64'}.get(target, 'macOS')
+    platform = {'linux-x64': 'Linux x64', 'linux-arm64': 'Linux ARM64', 'rpi5': 'Linux ARM64 (Raspberry Pi 5)', 'windows-arm64': 'Windows ARM64', 'windows-x64': 'Windows x64'}.get(target, 'macOS')
     menu_hint = 'Ctrl+Shift+M opens the machine menu.' if sys.platform.startswith('linux') else 'Use the Machine menu for restart, media and reports.'
     print(hint if args.exe else
           f"Windows 98 {entry['window']} in a {platform} host window. {menu_hint} Close the window to exit.", flush=True)

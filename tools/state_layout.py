@@ -35,7 +35,9 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DWARFDUMP = os.environ.get('NEO98_DWARFDUMP') or (
-    shutil.which('llvm-dwarfdump') or r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe'
+    shutil.which('llvm-dwarfdump')
+    or (r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe' if Path(r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe').is_file()
+        else r'C:\msys64\clang64\bin\llvm-dwarfdump.exe')
     if sys.platform == 'win32' else '/opt/homebrew/opt/llvm/bin/llvm-dwarfdump')
 CACHE = ROOT / 'build/native-app/state-layout-cache'
 RULES = Path(os.environ.get('NEO98_STATE_RULES') or ROOT / 'src/state_rules')

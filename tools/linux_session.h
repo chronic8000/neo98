@@ -184,7 +184,11 @@ inline bool Parse(int argc, char **argv, Options &out)
 inline void Help(bool window)
 {
 #ifdef _WIN32
+#if defined(_M_ARM64) || defined(__aarch64__)
     printf("Neo98 on Windows ARM64, FEX and Unicorn\n"
+#else
+    printf("Neo98 on Windows x64, Unicorn\n"
+#endif
 #else
     printf("Neo98 on " NEO98_LINUX_NAME "\n"
 #endif
@@ -550,7 +554,11 @@ class Session
         auto report = std::make_unique<CrashReport::Report>();
         CrashFiles::Describe(*report, reason,
 #ifdef _WIN32
+#if defined(_M_ARM64) || defined(__aarch64__)
                              "windows-arm64",
+#else
+                             "windows-x64",
+#endif
 #else
                              NEO98_LINUX_ENGINE,
 #endif

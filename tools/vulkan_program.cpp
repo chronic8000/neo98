@@ -68,7 +68,11 @@ struct Compiler
 #ifdef _WIN32
         library = dlopen(path ? path : "libshaderc_shared.dll", RTLD_NOW | RTLD_LOCAL);
         if (!library && !path)
+#if defined(_M_ARM64) || defined(__aarch64__)
             library = dlopen("C:\\msys64\\clangarm64\\bin\\libshaderc_shared.dll", RTLD_NOW | RTLD_LOCAL);
+#else
+            library = dlopen("C:\\msys64\\clang64\\bin\\libshaderc_shared.dll", RTLD_NOW | RTLD_LOCAL);
+#endif
 #else
         library = dlopen(path ? path : "libshaderc.so.1", RTLD_NOW | RTLD_LOCAL);
         if (!library && !path && !built.empty())

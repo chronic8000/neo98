@@ -323,8 +323,13 @@ extern "C" int neo98_win_run_setup(const char *iso, const char *key)
     swprintf(python, MAX_PATH, L"%s\\python\\bin\\python.exe", root);
     if (GetFileAttributesW(python) == INVALID_FILE_ATTRIBUTES)
     {
+#if defined(_M_ARM64) || defined(__aarch64__)
         if (GetFileAttributesW(L"C:\\msys64\\clangarm64\\bin\\python.exe") != INVALID_FILE_ATTRIBUTES)
             wcscpy(python, L"C:\\msys64\\clangarm64\\bin\\python.exe");
+#else
+        if (GetFileAttributesW(L"C:\\msys64\\clang64\\bin\\python.exe") != INVALID_FILE_ATTRIBUTES)
+            wcscpy(python, L"C:\\msys64\\clang64\\bin\\python.exe");
+#endif
         else if (!SearchPathW(nullptr, L"python.exe", nullptr, MAX_PATH, python, nullptr))
             return 0;
     }

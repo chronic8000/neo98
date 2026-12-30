@@ -124,7 +124,11 @@ class States
     HostSaveState::Context Context() const
     {
         HostSaveState::Context context;
+#if defined(_M_ARM64) || defined(__aarch64__)
         HostSaveState::ContextOf(folder, "windows-arm64", context);
+#else
+        HostSaveState::ContextOf(folder, "windows-x64", context);
+#endif
         context.engines = HostMachineState::Engines();
         if (app)
         {
@@ -145,7 +149,11 @@ class States
         HostSaveState::Request request;
         request.kind = "quick";
         request.name = "Quick save";
+#if defined(_M_ARM64) || defined(__aarch64__)
         request.revision = "windows-arm64";
+#else
+        request.revision = "windows-x64";
+#endif
         request.game = bytes ? "windows" : "off";
         request.engine = bytes ? HostMachineState::Windows()->Engine() : "";
         request.machine = bytes;

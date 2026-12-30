@@ -13,10 +13,11 @@ import subprocess
 def install(layout):
     candidates = [os.environ.get('NEO98_DWARFDUMP'),
                   shutil.which('llvm-dwarfdump'),
-                  r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe']
+                  r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe',
+                  r'C:\msys64\clang64\bin\llvm-dwarfdump.exe']
     layout.DWARFDUMP = next((path for path in candidates if path and Path(path).is_file()), None)
     if not layout.DWARFDUMP:
-        raise RuntimeError('llvm-dwarfdump is missing. Install the MSYS2 clangarm64 LLVM tools.')
+        raise RuntimeError('llvm-dwarfdump is missing. Install the MSYS2 clangarm64/clang64 LLVM tools.')
     layout.CACHE = layout.CACHE / ('pe-' + hashlib.sha256(Path(__file__).read_bytes()).hexdigest()[:12])
 
     def tool(name):
