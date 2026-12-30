@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from native_app import ROOT, build_host, build_fast, build_kms_host, native_x64, with_host_media
+from native_app import ROOT, build_host, build_fast, build_kms_host, native_x64, native_arm64_linux, with_host_media
 from build_dosbox_pure import core_dylib
 from included_soundfont import install as install_soundfont
 from mac_app import write_release
@@ -154,16 +154,22 @@ def appimage(appdir, out=ROOT / 'build/Neo98-x86_64.AppImage'):
 def package(no_build=False, *, release=False, image=False):
     if release:
         os.environ['NEO98_WITH_HOST_MEDIA'] = '0'
-    if not native_x64(): raise RuntimeError('The Linux package requires Linux x86_64.')
+    arm64 = native_arm64_linux()
+    if not (native_x64() or arm64):
+        raise RuntimeError('The Linux package requires Linux x86_64 or Linux ARM64.')
+    arch = 'aarch64' if arm64 else 'x86_64'
+    target_name = 'linux-arm64' if arm64 else 'linux-x64'
     if not no_build:
         build_host(vulkan=os.environ.get('NEO98_WITH_VULKAN', '1') == '1')
         build_fast('neo98_cli.cpp', 'neo98-cli')
-        build_kms_host(vulkan=os.environ.get('NEO98_WITH_VULKAN', '1') == '1')
+        if not arm64:
+            build_kms_host(vulkan=os.environ.get('NEO98_WITH_VULKAN', '1') == '1')
     from check_release_embedded import check_dependencies
-    for name in ('neo98-host', 'neo98-cli', 'neo98-kms'):
+    packed_names = ('neo98-host', 'neo98-cli') if arm64 else ('neo98-host', 'neo98-cli', 'neo98-kms')
+    for name in packed_names:
         binary = ROOT / 'build/native-app' / name
-        if b'uc_open' in binary.read_bytes():
-            # The package may carry Apache-2.0 shaderc only because nothing in
+        if not arm64 and b'uc_open' in binary.read_bytes():
+            # The x86_64 package may carry Apache-2.0 shaderc only because nothing in
             # it is GPLv2-only; Unicorn is, so it must never be in here.
             raise RuntimeError(f'{name} contains Unicorn; the Linux package must not')
         import json
@@ -176,7 +182,7 @@ def package(no_build=False, *, release=False, image=False):
     binaries = staging / 'usr/bin'; libraries = staging / 'usr/lib/neo98'
     scripts = staging / 'usr/share/neo98/setup/tools'
     for folder in (binaries, libraries, scripts): folder.mkdir(parents=True)
-    for name in ('neo98-host', 'neo98-cli', 'neo98-kms'):
+    for name in packed_names:
         shutil.copy2(ROOT / 'build/native-app' / name, binaries / name)
         subprocess.run(['strip', '--strip-unneeded', str(binaries / name)], check=True)
     # Without the table of saved states the app keeps no Windows states (tools/native_app.py, state_problems).
@@ -186,8 +192,8 @@ def package(no_build=False, *, release=False, image=False):
     else:
         print(f'warning: {layout} is missing; this app saves no states of Windows programs', file=sys.stderr)
     shutil.copy2(core_dylib(), libraries / 'libdosbox-pure.so')
-    bundle_libraries([binaries / 'neo98-host', binaries / 'neo98-cli', binaries / 'neo98-kms',
-                      libraries / 'libdosbox-pure.so'], libraries)
+    bundle_inputs = [binaries / name for name in packed_names] + [libraries / 'libdosbox-pure.so']
+    bundle_libraries(bundle_inputs, libraries)
     toolkit = ROOT / 'build/setup-toolkit'
     if not (toolkit / 'manifest.json').is_file():
         if release: raise RuntimeError('build/setup-toolkit is missing; run python3 tools/setup_toolkit.py')
@@ -198,10 +204,11 @@ def package(no_build=False, *, release=False, image=False):
     # carries it when the build machine has it. Nothing in the package is
     # GPLv2-only (there is no Unicorn on Linux), so the package as a whole is
     # distributed under the GPL version 3, which accepts Apache-2.0 shaderc.
-    candidates = [ROOT / 'build/toolchain/usr/lib/x86_64-linux-gnu/libshaderc.so.1',
-                  Path('/usr/lib/x86_64-linux-gnu/libshaderc.so.1')]
+    libdir = f'{arch}-linux-gnu'
+    candidates = [ROOT / f'build/toolchain/usr/lib/{libdir}/libshaderc.so.1',
+                  Path(f'/usr/lib/{libdir}/libshaderc.so.1')]
     if os.environ.get('NEO98_SYSROOT'):
-        candidates.insert(0, Path(os.environ['NEO98_SYSROOT']) / 'usr/lib/x86_64-linux-gnu/libshaderc.so.1')
+        candidates.insert(0, Path(os.environ['NEO98_SYSROOT']) / f'usr/lib/{libdir}/libshaderc.so.1')
     shaderc = next((p for p in candidates if p.is_file()), None)
     if shaderc: shutil.copy2(shaderc, libraries / 'libshaderc.so.1')
     elif release:
@@ -216,7 +223,7 @@ def package(no_build=False, *, release=False, image=False):
                  if with_host_media() else ()):
         (shutil.copytree if name == 'service.neo98' else shutil.copy2)(ROOT / 'build/host-media' / name, staging / 'usr/share/neo98' / name)
     install_soundfont(staging / 'usr/share/neo98', release)
-    write_release(staging / 'usr/share/neo98', 'linux-x64')
+    write_release(staging / 'usr/share/neo98', target_name)
     shutil.copy2(ROOT / 'tools/linux_desktop_install.py', staging / 'usr/share/neo98/linux_desktop_install.py')
     launcher = staging / 'AppRun'; launcher.write_text(LAUNCHER); launcher.chmod(0o755)
     (staging / 'neo98.svg').write_text(ICON)
@@ -260,10 +267,14 @@ def package(no_build=False, *, release=False, image=False):
         if problems: raise RuntimeError('Release bundle check failed: ' + ', '.join(problems))
     if out.exists(): shutil.rmtree(out)
     staging.rename(out)
-    archive = ROOT / 'build/Neo98-linux-x64.tar.gz'
+    archive = ROOT / f'build/Neo98-{target_name}.tar.gz'
     with tarfile.open(archive, 'w:gz') as stream: stream.add(out, arcname='NEO98.AppDir')
     print(f'Linux app: {out}\nPackage: {archive}')
-    if release or image: appimage(out)
+    if release or image:
+        if arm64:
+            print('note: aarch64 AppImage runtime is not pinned yet; use the .AppDir or .tar.gz archive.', file=sys.stderr)
+        else:
+            appimage(out)
     return out
 
 

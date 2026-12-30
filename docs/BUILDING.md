@@ -246,11 +246,14 @@ boards, use `--target linux-arm64`.
   Properties tab) when benchmarking above 60 Hz.
 - **CPU governor:** set the Pi 5 governor to `performance` while benchmarking
   to reduce frame-time spikes.
-- **Remaining Linux ARM64 bring-up:** `tools/host_fex_cpu.cpp` still needs
-  native Linux `memfd_create` / `MAP_SHARED` double-mapping in `Alias()` and
-  Linux `ucontext_t` register field names in `SignalHandler()` validated on
-  real Pi 5 hardware (use `NEO98_CPU=unicorn` to test booting while bringing
-  up FEX).
+- **FEX & Unicorn on Linux ARM64:** `tools/host_fex_cpu.cpp` now supports
+  Linux ARM64 natively alongside macOS and Windows using `getauxval()` CPU
+  feature detection, `memfd_create()` + `MAP_SHARED` dual-view guest memory
+  aliasing (with `FALLOC_FL_PUNCH_HOLE` on release), and Linux `ucontext_t`
+  / `esr_context` / `fpsimd_context` signal handling. Unicorn builds as
+  `libunicorn.so.2` via `tools/build_unicorn_host.py`. Both still need a
+  real build/boot validation pass on Raspberry Pi 5 hardware (use
+  `NEO98_CPU=unicorn` or `NEO98_CPU=fex` to compare both engines).
 
 ## Windows 11 ARM64
 
