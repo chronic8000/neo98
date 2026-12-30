@@ -843,6 +843,23 @@ int main(int argc, char **argv)
     static SessionEnd session_end;
     X86::Application::SetSessionEndHook(&session_end, EndSession);
     X86::Application::SetFaultBox(true);
+#ifdef _WIN32
+    // Opt out of Windows 11 EcoQoS / Efficiency Mode throttling on ARM64 and x64,
+    // keep the foreground emulator responsive ahead of background apps, and request
+    // a 1 ms multimedia timer period so frame pacing and SDL_Delay(1) stay accurate.
+    {
+        SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS);
+        PROCESS_POWER_THROTTLING_STATE pts{};
+        pts.Version = PROCESS_POWER_THROTTLING_CURRENT_VERSION;
+        pts.ControlMask = PROCESS_POWER_THROTTLING_EXECUTION_SPEED | PROCESS_POWER_THROTTLING_IGNORE_TIMER_RESOLUTION;
+        pts.StateMask = 0;
+        SetProcessInformation(GetCurrentProcess(), ProcessPowerThrottling, &pts, sizeof pts);
+        SetThreadExecutionState(ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED);
+        if (HMODULE winmm = LoadLibraryA("winmm.dll"))
+            if (auto begin_period = reinterpret_cast<unsigned(WINAPI *)(unsigned)>(GetProcAddress(winmm, "timeBeginPeriod")))
+                begin_period(1);
+    }
+#endif
     X86::Application::SetCrashHook(&session, [](void *context, X86::Application &process, const char *reason) {
         static_cast<LinuxHost::Session *>(context)->Report(reason, process);
     });
