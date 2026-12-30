@@ -209,6 +209,49 @@ the hosts need: `python3 tools/build_shaderc.py` and
 `build/toolchain/usr/bin` is first on `PATH`
 (`.github/workflows/release.yml` has the packages to install).
 
+## Raspberry Pi 5 / Linux ARM64 (experimental)
+
+Raspberry Pi 5 runs 64-bit Linux (`aarch64`) on four Cortex-A76 cores with a
+Broadcom VideoCore VII GPU exposed through Mesa's **V3DV** Vulkan driver.
+32-bit Windows programs target FEX (with `getauxval(AT_HWCAP)` feature
+detection) and 16-bit programs use Unicorn.
+
+On Raspberry Pi OS 64-bit (Bookworm or Trixie), install the dependencies
+with the helper script:
+
+```sh
+bash tools/install_rpi5_deps.sh
+```
+
+Then set up Windows 98 and build with Cortex-A76 tuning:
+
+```sh
+python3 neo98.py setup --iso '/path/to/Windows 98 Second Edition.iso'
+python3 neo98.py build --target rpi5
+python3 neo98.py run --target rpi5
+```
+
+`--target rpi5` sets `NEO98_RPI5=1` (also auto-detected from
+`/proc/device-tree/model` on Pi 5 hardware), which passes `-mcpu=cortex-a76`
+to the host build and `-DTUNE_CPU=cortex-a76` to FEX. On other Linux ARM64
+boards, use `--target linux-arm64`.
+
+### Raspberry Pi 5 performance notes
+
+- **Vulkan (V3DV):** `NEO98_GPU_TNL=1` (default ON) offloads fixed-function
+  D3D T&L to the VideoCore VII vertex shader, and `host_vulkan.cpp` uses
+  balanced tile-friendly batch limits (`512` descriptors / `256` draws /
+  `256` uploads) for Broadcom `vendorID 0x14e4`.
+- **VSync:** run with `NEO98_VSYNC=0` (or uncheck VSync in the Display
+  Properties tab) when benchmarking above 60 Hz.
+- **CPU governor:** set the Pi 5 governor to `performance` while benchmarking
+  to reduce frame-time spikes.
+- **Remaining Linux ARM64 bring-up:** `tools/host_fex_cpu.cpp` still needs
+  native Linux `memfd_create` / `MAP_SHARED` double-mapping in `Alias()` and
+  Linux `ucontext_t` register field names in `SignalHandler()` validated on
+  real Pi 5 hardware (use `NEO98_CPU=unicorn` to test booting while bringing
+  up FEX).
+
 ## Windows 11 ARM64
 
 The Windows version is built from source. It translates the x86 code of

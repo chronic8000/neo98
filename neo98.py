@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""NEO98 on macOS ARM64, Linux x64 and Windows ARM64: set up, build and run the host.
+"""NEO98 on macOS ARM64, Linux x64, Linux ARM64 (Raspberry Pi 5) and Windows ARM64: set up, build and run the host.
 
 `python3 neo98.py` (or `run`) starts Explorer in the host window,
 `build` builds that host.

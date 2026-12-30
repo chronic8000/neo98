@@ -38,6 +38,9 @@
 #define WIN32_LEAN_AND_MEAN
 #define NOMINMAX
 #include <windows.h>
+#elif defined(__linux__)
+#include <pthread.h>
+#include <sys/auxv.h>
 #else
 #include <mach/mach.h>
 #include <mach/mach_vm.h>
@@ -52,10 +55,12 @@
 
 #ifdef _WIN32
 extern "C" void neo98_fex_install_veh();
+#endif
+#if defined(_WIN32) || defined(__linux__)
 namespace FEXCore::Allocator
 {
-// Darwin toggles MAP_JIT write protection around code-cache edits. Windows
-// keeps the JIT pages writable and executable, so the scope is empty.
+// Darwin toggles MAP_JIT write protection around code-cache edits. Windows and
+// Linux keep the JIT pages writable and executable, so the scope is empty.
 struct NEO98JitWriteScope
 {
 };
@@ -191,6 +196,55 @@ bool Feature(const char *name)
                (regs.has_isar1 && nibble(regs.isar1, 52) >= 1);
     // CSSC, AFP, RPRES are reported in other ID registers and remain false.
     return false;
+#elif defined(__linux__) && (defined(__aarch64__) || defined(__arm64__))
+    if (!name)
+        return false;
+    const unsigned long hwcap = getauxval(AT_HWCAP);
+    const unsigned long hwcap2 = getauxval(AT_HWCAP2);
+    // Use Linux auxv bits so Cortex-A76 (Raspberry Pi 5) and other ARM64 SoCs
+    // report exact supported ISA extensions without macOS sysctlbyname().
+#ifdef HWCAP_CRC32
+    if (!strcmp(name, "hw.optional.armv8_crc32")) return (hwcap & HWCAP_CRC32) != 0;
+#endif
+#ifdef HWCAP_ATOMICS
+    if (!strcmp(name, "hw.optional.arm.FEAT_LSE")) return (hwcap & HWCAP_ATOMICS) != 0;
+#endif
+#ifdef HWCAP_LRCPC
+    if (!strcmp(name, "hw.optional.arm.FEAT_LRCPC")) return (hwcap & HWCAP_LRCPC) != 0;
+#endif
+#ifdef HWCAP_ILRCPC
+    if (!strcmp(name, "hw.optional.arm.FEAT_LRCPC2")) return (hwcap & HWCAP_ILRCPC) != 0;
+#endif
+#ifdef HWCAP_AES
+    if (!strcmp(name, "hw.optional.arm.FEAT_AES")) return (hwcap & HWCAP_AES) != 0;
+#endif
+#ifdef HWCAP_PMULL
+    if (!strcmp(name, "hw.optional.arm.FEAT_PMULL")) return (hwcap & HWCAP_PMULL) != 0;
+#endif
+#ifdef HWCAP_SHA2
+    if (!strcmp(name, "hw.optional.arm.FEAT_SHA256")) return (hwcap & HWCAP_SHA2) != 0;
+#endif
+#ifdef HWCAP_FLAGM
+    if (!strcmp(name, "hw.optional.arm.FEAT_FlagM")) return (hwcap & HWCAP_FLAGM) != 0;
+#endif
+#ifdef HWCAP2_FLAGM2
+    if (!strcmp(name, "hw.optional.arm.FEAT_FlagM2")) return (hwcap2 & HWCAP2_FLAGM2) != 0;
+#endif
+#ifdef HWCAP_ASIMDDP
+    if (!strcmp(name, "hw.optional.arm.FEAT_DotProd")) return (hwcap & HWCAP_ASIMDDP) != 0;
+#endif
+#ifdef HWCAP_FCMA
+    if (!strcmp(name, "hw.optional.arm.FEAT_FCMA")) return (hwcap & HWCAP_FCMA) != 0;
+#endif
+#ifdef HWCAP2_FRINT
+    if (!strcmp(name, "hw.optional.arm.FEAT_FRINTTS")) return (hwcap2 & HWCAP2_FRINT) != 0;
+#endif
+#ifdef HWCAP2_I8MM
+    if (!strcmp(name, "hw.optional.arm.FEAT_I8MM")) return (hwcap2 & HWCAP2_I8MM) != 0;
+#endif
+    (void)hwcap;
+    (void)hwcap2;
+    return false;
 #else
     int value = 0;
     size_t size = sizeof value;
@@ -321,7 +375,7 @@ void GlobalInit()
 #endif
 }
 
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
 static inline void pthread_jit_write_protect_np(int) {}
 #endif
 

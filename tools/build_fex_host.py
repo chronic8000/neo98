@@ -31,7 +31,20 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 PINS = ROOT / 'fex/dependencies.json'
 PATCHES = ROOT / 'fex/patches'
-COMPAT = ROOT / ('fex/windows-compat' if sys.platform == 'win32' else 'fex/darwin-compat')
+COMPAT = (ROOT / 'fex/windows-compat' if sys.platform == 'win32' else
+          ROOT / 'fex/darwin-compat' if sys.platform == 'darwin' else None)
+
+
+def is_rpi5_host():
+    if sys.platform != 'linux':
+        return False
+    if os.environ.get('NEO98_RPI5') == '1':
+        return True
+    model = Path('/proc/device-tree/model')
+    try:
+        return model.is_file() and 'raspberry pi 5' in model.read_text(errors='ignore').lower()
+    except OSError:
+        return False
 OUT = ROOT / 'build/fex-host'
 SOURCE = OUT / 'source'
 BUILD = OUT / 'build'
@@ -63,11 +76,23 @@ TARGETS = [path for path in LIBRARIES]
 
 
 def cmake_arguments():
-    prelude = 'fex_windows_prelude.h' if sys.platform == 'win32' else 'fex_darwin_prelude.h'
-    flags = f'-idirafter {COMPAT} -include {COMPAT / prelude} -ffixed-x18'
-    # Clang names the Snapdragon X core oryon-1; windows-arm64 is not an -mcpu.
-    tune = 'oryon-1' if sys.platform == 'win32' else 'apple-m1'
-    return ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DBUILD_THUNKS=OFF',
+    if sys.platform == 'win32':
+        prelude = 'fex_windows_prelude.h'
+        cxx_flags = f'-idirafter {COMPAT} -include {COMPAT / prelude} -ffixed-x18'
+        c_flags = '-ffixed-x18'
+        # Clang names the Snapdragon X core oryon-1; windows-arm64 is not an -mcpu.
+        tune = 'oryon-1'
+    elif sys.platform == 'darwin':
+        prelude = 'fex_darwin_prelude.h'
+        cxx_flags = f'-idirafter {COMPAT} -include {COMPAT / prelude} -ffixed-x18'
+        c_flags = '-ffixed-x18'
+        tune = 'apple-m1'
+    else:
+        # Native Linux ARM64 (glibc): no compat prelude and x18 is not reserved.
+        cxx_flags = ''
+        c_flags = ''
+        tune = 'cortex-a76' if is_rpi5_host() else 'generic'
+    args = ['-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF', '-DBUILD_THUNKS=OFF',
             '-DBUILD_FEXCONFIG=OFF', '-DBUILD_FEX_LINUX_TESTS=OFF', '-DBUILD_STEAM_SUPPORT=OFF',
             '-DENABLE_FEX_ALLOCATOR=OFF', '-DENABLE_JEMALLOC_GLIBC_ALLOC=OFF', '-DENABLE_ASSERTIONS=OFF',
             '-DENABLE_VIXL_DISASSEMBLER=OFF', '-DENABLE_VIXL_SIMULATOR=OFF', '-DENABLE_CCACHE=OFF',
@@ -75,13 +100,15 @@ def cmake_arguments():
             # LIBRARIES needs the bundled archives and compile_flags uses their headers.
             '-DCMAKE_DISABLE_FIND_PACKAGE_fmt=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_xxhash=ON',
             '-DCMAKE_DISABLE_FIND_PACKAGE_range-v3=ON', '-DCMAKE_DISABLE_FIND_PACKAGE_unordered_dense=ON',
-            # Tuned for every Apple silicon Mac, not only the one that builds.
             f'-DTUNE_CPU={tune}',
             # Plain objects, not LTO bitcode: every runner links FEXCore, and
             # bitcode ties the link to the exact LLVM that compiled it.
-            '-DENABLE_LTO=OFF',
-            f'-DCMAKE_CXX_FLAGS={flags}',
-            f'-DCMAKE_C_FLAGS=-ffixed-x18']
+            '-DENABLE_LTO=OFF']
+    if cxx_flags:
+        args.append(f'-DCMAKE_CXX_FLAGS={cxx_flags}')
+    if c_flags:
+        args.append(f'-DCMAKE_C_FLAGS={c_flags}')
+    return args
 
 
 def include_directories():
@@ -91,9 +118,13 @@ def include_directories():
 
 
 def compile_flags():
-    prelude = 'fex_windows_prelude.h' if sys.platform == 'win32' else 'fex_darwin_prelude.h'
-    return ['-std=gnu++20', '-DARCHITECTURE_arm64=1', '-DFEX_DISABLE_TELEMETRY=1', '-ffixed-x18', '-idirafter', str(COMPAT),
-            '-include', str(COMPAT / prelude), *[f'-I{d}' for d in include_directories()]]
+    flags = ['-std=gnu++20', '-DARCHITECTURE_arm64=1', '-DFEX_DISABLE_TELEMETRY=1']
+    if sys.platform in ('darwin', 'win32'):
+        prelude = 'fex_windows_prelude.h' if sys.platform == 'win32' else 'fex_darwin_prelude.h'
+        flags += ['-ffixed-x18', '-idirafter', str(COMPAT), '-include', str(COMPAT / prelude)]
+    elif is_rpi5_host():
+        flags += ['-mcpu=cortex-a76']
+    return [*flags, *[f'-I{d}' for d in include_directories()]]
 
 
 def compiler_version(env):
@@ -103,7 +134,8 @@ def compiler_version(env):
 def identity(env):
     digest = hashlib.sha256()
     digest.update(PINS.read_bytes())
-    for path in sorted(PATCHES.glob('*.patch')) + sorted(p for p in COMPAT.rglob('*') if p.is_file()):
+    compat_files = sorted(p for p in COMPAT.rglob('*') if p.is_file()) if COMPAT is not None else []
+    for path in sorted(PATCHES.glob('*.patch')) + compat_files:
         digest.update(str(path.relative_to(ROOT)).encode())
         digest.update(path.read_bytes())
     digest.update(json.dumps(cmake_arguments()).encode())
@@ -261,7 +293,7 @@ def prepare_source():
     for name, pin in pins.items():
         unpack(download(name, pin), SOURCE / pin['path'])
     for patch in sorted(PATCHES.glob('*.patch')):
-        if sys.platform == 'win32' and patch.name.startswith('0001-'):
+        if sys.platform != 'darwin' and patch.name.startswith('0001-'):
             continue
         applied = subprocess.run(['patch', '-p1', '--forward', '--silent', '-i', str(patch)], cwd=SOURCE)
         if applied.returncode and not (sys.platform == 'win32' and patch.name.startswith(('0002-', '0009-'))):

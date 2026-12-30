@@ -2847,11 +2847,14 @@ class Vulkan final : public Gpu::Backend
     bool ContinueBatch()
     {
         // Keep Qualcomm Adreno native (0x5143) conservative to avoid driver -3 submit failures.
+        // Broadcom VideoCore VII (Raspberry Pi 5 V3DV, 0x14e4) is a tile-based mobile GPU:
+        // use balanced mid-size batches to avoid spilling tile/descriptor memory.
         // Direct3D12 (Dozen) and desktop GPUs (NVIDIA/AMD/Intel) handle much larger batches safely.
         const bool is_qualcomm_native = properties.vendorID == 0x5143;
-        const size_t max_descs = is_qualcomm_native ? 128 : 1024;
-        const size_t max_draws = is_qualcomm_native ? 64 : 512;
-        const size_t max_uploads = is_qualcomm_native ? 64 : 512;
+        const bool is_broadcom_v3dv = properties.vendorID == 0x14e4;
+        const size_t max_descs = is_qualcomm_native ? 128 : (is_broadcom_v3dv ? 512 : 1024);
+        const size_t max_draws = is_qualcomm_native ? 64 : (is_broadcom_v3dv ? 256 : 512);
+        const size_t max_uploads = is_qualcomm_native ? 64 : (is_broadcom_v3dv ? 256 : 512);
         if (descriptor_sets.size() < max_descs && draw_at < max_draws && upload_at < max_uploads)
             return true;
         const auto saved_target = target, saved_depth = depth;
