@@ -1862,9 +1862,9 @@ int neo98_gettimeofday(void *tv, void *)
 
 namespace
 {
-std::string QuoteArg(const char *text)
+void QuoteArg(std::string &out, const char *text)
 {
-    std::string out = "\"";
+    out += '"';
     for (const char *at = text ? text : ""; *at; ++at)
     {
         if (*at == '"')
@@ -1872,7 +1872,6 @@ std::string QuoteArg(const char *text)
         out += *at;
     }
     out += '"';
-    return out;
 }
 
 HANDLE OpenAction(const posix_spawn_file_actions_t *actions, int fd, HANDLE fallback)
@@ -1926,7 +1925,7 @@ int Spawn(pid_t *pid, const char *path, const posix_spawn_file_actions_t *action
     {
         if (i)
             command += ' ';
-        command += QuoteArg(argv[i]);
+        QuoteArg(command, argv[i]);
     }
     HANDLE in = OpenAction(actions, 0, GetStdHandle(STD_INPUT_HANDLE));
     HANDLE out = OpenAction(actions, 1, GetStdHandle(STD_OUTPUT_HANDLE));
