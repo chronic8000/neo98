@@ -9,12 +9,19 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <future>
 #include <map>
 #include <memory>
 #include <optional>
+#include <thread>
 #include <vector>
 #include <unordered_map>
 #include <vulkan/vulkan.h>
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#elif defined(__SSSE3__)
+#include <tmmintrin.h>
+#endif
 #ifndef NEO98_VULKAN_SHADERS_HEADER
 #define NEO98_VULKAN_SHADERS_HEADER "../build/generated/vulkan_shaders.h"
 #endif
@@ -555,12 +562,36 @@ class Vulkan final : public Gpu::Backend, private Batch
                 memcpy(readback_row.data(), input + size_t(y) * width * 4, size_t(width) * 4);
                 auto *q = target.bits + y * target.pitch;
                 if (stride == 4)
-                    for (int x = 0; x < width; ++x)
+                {
+                    int x = 0;
+#if defined(__ARM_NEON)
+                    const uint8x16_t shuffle = {2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15};
+                    const uint8x16_t keep_a = {0xff, 0xff, 0xff, uint8_t(alpha ? 0xff : 0),
+                                               0xff, 0xff, 0xff, uint8_t(alpha ? 0xff : 0),
+                                               0xff, 0xff, 0xff, uint8_t(alpha ? 0xff : 0),
+                                               0xff, 0xff, 0xff, uint8_t(alpha ? 0xff : 0)};
+                    for (; x + 4 <= width; x += 4)
+                    {
+                        const uint8x16_t src = vld1q_u8(reinterpret_cast<const uint8_t *>(row + x));
+                        vst1q_u8(q + size_t(x) * 4, vandq_u8(vqtbl1q_u8(src, shuffle), keep_a));
+                    }
+#elif defined(__SSSE3__)
+                    const __m128i shuffle = _mm_setr_epi8(2, 1, 0, 3, 6, 5, 4, 7, 10, 9, 8, 11, 14, 13, 12, 15);
+                    const __m128i keep_a = _mm_set1_epi32(int(0x00ffffffu | alpha));
+                    for (; x + 4 <= width; x += 4)
+                    {
+                        const __m128i src = _mm_loadu_si128(reinterpret_cast<const __m128i *>(row + x));
+                        _mm_storeu_si128(reinterpret_cast<__m128i *>(q + size_t(x) * 4),
+                                         _mm_and_si128(_mm_shuffle_epi8(src, shuffle), keep_a));
+                    }
+#endif
+                    for (; x < width; ++x)
                     {
                         const unsigned c = row[x];
                         const unsigned v = (c & alpha) | (c & 0xff00) | (c & 0xff) << 16 | (c >> 16 & 0xff);
                         memcpy(q + size_t(x) * 4, &v, 4);
                     }
+                }
                 else
                     for (int x = 0; x < width; ++x, q += 3)
                     {
@@ -1131,7 +1162,8 @@ class Vulkan final : public Gpu::Backend, private Batch
         // The upload goes in front of every draw of this command: draws that
         // sample the old texels keep the old image.
         fresh |= entry->sampled == submitted + 1;
-        std::vector<std::vector<unsigned char>> decoded(layers * levels);
+        const unsigned total_parts = layers * levels;
+        std::vector<Gpu::Surface> sources(total_parts);
         for (unsigned layer = 0; layer < layers; ++layer)
             for (unsigned level = 0; level < levels; ++level)
             {
@@ -1149,10 +1181,37 @@ class Vulkan final : public Gpu::Backend, private Batch
                 }
                 if (source.width != std::max(given.width >> level, 1) ||
                     source.height != std::max(given.height >> level, 1) ||
-                    (volume && source.slices != std::max(given.slices >> level, 1)) ||
-                    !Texture::DecodeVolume(source, decoded[layer * levels + level]))
+                    (volume && source.slices != std::max(given.slices >> level, 1)))
                     return nullptr;
+                sources[layer * levels + level] = source;
             }
+        std::vector<std::vector<unsigned char>> decoded(total_parts);
+        const bool parallel = total_parts >= 4 && std::thread::hardware_concurrency() > 1 &&
+                              given.width >= 64 && !getenv("NEO98_SINGLE_THREAD_TEX");
+        if (parallel)
+        {
+            const unsigned workers = std::min<unsigned>(total_parts, std::min<unsigned>(4u, std::thread::hardware_concurrency()));
+            std::vector<std::future<bool>> jobs;
+            jobs.reserve(workers);
+            for (unsigned w = 0; w < workers; ++w)
+                jobs.push_back(std::async(std::launch::async, [&, w]() {
+                    bool ok = true;
+                    for (unsigned idx = w; idx < total_parts && ok; idx += workers)
+                        ok = Texture::DecodeVolume(sources[idx], decoded[idx]);
+                    return ok;
+                }));
+            bool all_ok = true;
+            for (auto &job : jobs)
+                all_ok = job.get() && all_ok;
+            if (!all_ok)
+                return nullptr;
+        }
+        else
+        {
+            for (unsigned idx = 0; idx < total_parts; ++idx)
+                if (!Texture::DecodeVolume(sources[idx], decoded[idx]))
+                    return nullptr;
+        }
         if (fresh)
         {
             if (entry->image.image)
