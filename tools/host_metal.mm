@@ -1116,8 +1116,26 @@ class MetalBackend final : public Gpu::Backend
     bool TransformAndLight() const override { return !getenv("NEO98_D3D_NO_TNL"); }
     bool DriverModel8() const override { return !getenv("NEO98_D3D_DX7_DRIVER"); }
     bool DriverModel9() const override { return DriverModel8() && !getenv("NEO98_D3D_DX8_DRIVER"); }
-    bool PixelShaders() const override { return !getenv("NEO98_D3D_NO_PIXEL_SHADERS"); }
-    bool VertexShaders() const override { return !getenv("NEO98_D3D_NO_VERTEX_SHADERS"); }
+    bool PixelShaders() const override { return !fixed_function_only && !getenv("NEO98_D3D_NO_PIXEL_SHADERS"); }
+    bool VertexShaders() const override { return !fixed_function_only && !getenv("NEO98_D3D_NO_VERTEX_SHADERS"); }
+    void SetSamplerOverrides(unsigned anisotropy, float lod_bias) override
+    {
+        unsigned clamped = anisotropy > 16 ? 16 : anisotropy;
+        if (clamped == override_anisotropy && lod_bias == override_lod_bias)
+            return;
+        override_anisotropy = clamped;
+        override_lod_bias = lod_bias;
+        samplers.clear();
+    }
+    void SetColorAdjustment(float gamma, float brightness, float contrast) override
+    {
+        color_gamma = gamma > 0.0f ? gamma : 1.0f;
+        color_brightness = brightness;
+        color_contrast = contrast;
+    }
+    void SetShaderProfile(bool fixed_only) override { fixed_function_only = fixed_only; }
+    void SetFpsOsd(bool enabled) override { fps_osd = enabled; }
+    bool FpsOsd() const override { return fps_osd; }
 
     bool Begin(const Surface &target, const Surface *depth) override
     {
@@ -2824,16 +2842,18 @@ class MetalBackend final : public Gpu::Backend
         // D3DTFN_ANISOTROPIC (3) and D3DTFG_ANISOTROPIC (5) with
         // D3DTSS_MAXANISOTROPY, at most 16 as Metal has it.
         unsigned aniso = (mag == 5 || min == 3) ? (anisotropy < 1 ? 1 : anisotropy > 16 ? 16 : anisotropy) : 1;
+        if (override_anisotropy > aniso)
+            aniso = override_anisotropy;
         const unsigned key = (mag & 15) | ((min & 15) << 4) | ((mip & 15) << 8) | ((u & 15) << 12) | ((v & 15) << 16) | (aniso << 20) |
                              ((w & 15) << 26);
         auto found = samplers.find(key);
         if (found != samplers.end()) return found->second;
         MTLSamplerDescriptor *d = [MTLSamplerDescriptor new];
         // D3DTFG_POINT 1, LINEAR 2, FLATCUBIC 3, GAUSSIANCUBIC 4, ANISOTROPIC 5.
-        d.magFilter = mag >= 2 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
-        d.minFilter = min >= 2 ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        d.magFilter = (mag >= 2 || aniso > 1) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
+        d.minFilter = (min >= 2 || aniso > 1) ? MTLSamplerMinMagFilterLinear : MTLSamplerMinMagFilterNearest;
         // D3DTFP_NONE 1, POINT 2, LINEAR 3; a texture without levels samples level 0 either way.
-        d.mipFilter = mip == 2 ? MTLSamplerMipFilterNearest : mip == 3 ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
+        d.mipFilter = (mip == 2 && aniso <= 1) ? MTLSamplerMipFilterNearest : (mip == 3 || aniso > 1) ? MTLSamplerMipFilterLinear : MTLSamplerMipFilterNotMipmapped;
         d.maxAnisotropy = aniso;
         d.sAddressMode = Address(u);
         d.tAddressMode = Address(v);
@@ -2844,6 +2864,11 @@ class MetalBackend final : public Gpu::Backend
     }
 
     id<MTLDevice> device;
+    unsigned override_anisotropy = 0;
+    float override_lod_bias = 0.0f;
+    float color_gamma = 1.0f, color_brightness = 0.0f, color_contrast = 1.0f;
+    bool fixed_function_only = false;
+    bool fps_osd = false;
     id<MTLCommandQueue> queue;
     id<MTLLibrary> library;
     id<MTLFunction> vertex_function, fragment_function, vertex_flat, fragment_flat, vertex_tnl, vertex_tnl_flat;

@@ -343,6 +343,19 @@ class Backend
     virtual bool PixelShaders() const = 0;
     // Whether the backend runs vertex shaders 1.1 (State::vertex_shader, Draw::shader_inputs).
     virtual bool VertexShaders() const = 0;
+    // Maximum point size (pixels) reported in D3DCAPS8/9::MaxPointSize.
+    virtual float MaxPointSize() const { return 1.0f; }
+    // Live overrides driven by the Win98 Display Properties 3D tab.
+    virtual void SetSamplerOverrides(unsigned /*anisotropy*/, float /*lod_bias*/) {}
+    virtual void SetColorAdjustment(float /*gamma*/, float /*brightness*/, float /*contrast*/) {}
+    virtual void SetShaderProfile(bool /*fixed_function_only*/) {}
+    virtual void SetFpsOsd(bool /*enabled*/) {}
+    virtual bool FpsOsd() const { return false; }
+    // Multi-GPU / Vulkan adapter enumeration and next-launch preference.
+    virtual unsigned AdapterCount() const { return 1; }
+    virtual const char *AdapterName(unsigned index) const { return index == 0 ? Name() : ""; }
+    virtual const char *PreferredAdapter() const { return ""; }
+    virtual void SetPreferredAdapter(const char * /*name*/) {}
     // One batch on one render target, with or without a depth surface. Begin
     // brings the guest's bytes of the target in; End closes the logical batch.
     // Backends may retain GPU work across batches until Sync makes it visible
