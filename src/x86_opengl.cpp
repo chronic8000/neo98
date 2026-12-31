@@ -391,6 +391,7 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
         if (User::DeferScreenRead())
         {
             opengl->scanout = picture.bits;
+            CountHalPresent();
             User::ScreenChanged();
             User::ReleaseDC(hwnd, dc);
             return;
@@ -407,6 +408,7 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
     gpu_backend->Sync(source, false);
     const DibEng::Bitmap bitmap{const_cast<unsigned char *>(picture.bits), picture.width, picture.height, picture.pitch, 32};
     Gdi::CopySurface(dc, 0, 0, bitmap);
+    CountHalPresent();
     User::DrawingChanged(dc);
     User::ReleaseDC(hwnd, dc);
 }

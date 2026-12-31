@@ -2255,11 +2255,56 @@ int main(int argc, char **argv)
                 fflush(stderr);
             }
             // The window title says it, as on macOS.
-            if (LinuxGtk::shell && (stalled != hang_now || stalled_seconds != hang_seconds_shown))
+            static bool fps_settings_loaded = false;
+            if (!fps_settings_loaded && X86::Application::gpu_backend)
+            {
+                session.app->ApplyGlideRegistrySettings();
+                fps_settings_loaded = true;
+            }
+            static auto fps_window_start = now;
+            static unsigned fps_last_presents = 0;
+            static unsigned fps_shown = 0;
+            static bool fps_active = false;
+            bool fps_changed = false;
+            const bool fps_osd_on = X86::Application::gpu_backend && X86::Application::gpu_backend->FpsOsd();
+            if (fps_osd_on && !stalled && !machine_paused)
+            {
+                const unsigned cur_presents = session.app->HalPresents();
+                if (!fps_active)
+                {
+                    fps_last_presents = cur_presents;
+                    fps_window_start = now;
+                    fps_active = true;
+                }
+                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_window_start).count();
+                if (elapsed >= 1000)
+                {
+                    const unsigned delta = cur_presents - fps_last_presents;
+                    const unsigned fps = delta > 0 ? unsigned((delta * 1000ull) / (elapsed ? elapsed : 1)) : 0;
+                    if (fps != fps_shown)
+                    {
+                        fps_shown = fps;
+                        fps_changed = true;
+                    }
+                    fps_window_start = now;
+                    fps_last_presents = cur_presents;
+                }
+            }
+            else if (fps_active)
+            {
+                fps_active = false;
+                if (fps_shown != 0)
+                {
+                    fps_shown = 0;
+                    fps_changed = true;
+                }
+            }
+            if (LinuxGtk::shell && (stalled != hang_now || stalled_seconds != hang_seconds_shown || fps_changed))
             {
                 const std::string name = preferences.Game().empty() ? "Neo98" : preferences.GameName();
                 const std::string title =
-                    stalled ? name + " [unresponsive for " + std::to_string(stalled_seconds) + " s]" : name;
+                    stalled ? name + " [unresponsive for " + std::to_string(stalled_seconds) + " s]"
+                            : (fps_shown > 0 ? name + " - " + std::to_string(fps_shown) + " FPS" : name);
                 gtk_window_set_title(GTK_WINDOW(LinuxGtk::shell), title.c_str());
             }
             hang_now = stalled;

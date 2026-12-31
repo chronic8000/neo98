@@ -257,6 +257,7 @@ class Application final : private Pe32::AddressSpace
     // Pictures the display driver put on the screen: flips, and blits into
     // the primary surface (a game in a window). A frame counter for tests.
     unsigned HalPresents() const { return hal_presents; }
+    void CountHalPresent() { ++hal_presents; }
     // A host may present a synchronized flip immediately. The display's
     // retrace clock is shared by all programs, including shell children.
     static unsigned PacedFrameSerial() { return paced_frame_serial; }

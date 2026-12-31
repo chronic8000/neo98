@@ -241,6 +241,7 @@ class GlideHost final : public Glide::Host
             return false;
         }
         state.direct = true;
+        app.CountHalPresent();
         User::ScreenChanged();
         return true;
     }
@@ -253,6 +254,7 @@ class GlideHost final : public Glide::Host
         // host's window as it is.
         if (full && (full_width != width || full_height != height)) User::SetOverlay(full, full_width, full_height);
         else User::ClearOverlay();
+        app.CountHalPresent();
         User::ScreenChanged();
     }
     void Fill(const unsigned *bits, int width, int height) override

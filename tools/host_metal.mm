@@ -1135,7 +1135,14 @@ class MetalBackend final : public Gpu::Backend
     }
     void SetShaderProfile(bool fixed_only) override { fixed_function_only = fixed_only; }
     void SetFpsOsd(bool enabled) override { fps_osd = enabled; }
-    bool FpsOsd() const override { return fps_osd; }
+    bool FpsOsd() const override
+    {
+        static const bool env_osd = []() {
+            const char *e = getenv("NEO98_FPS_OSD");
+            return e && atoi(e) > 0;
+        }();
+        return fps_osd || env_osd;
+    }
 
     bool Begin(const Surface &target, const Surface *depth) override
     {
