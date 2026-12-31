@@ -1859,11 +1859,20 @@ class Vulkan final : public Gpu::Backend
                     "descriptors=%llu buffers_kib=%llu\n",
                     submitted, draw_count, pipeline_count, texture_uploads, readbacks, descriptor_count,
                     (unsigned long long)(arena_peak >> 10));
+            std::filesystem::path dir;
 #ifdef _WIN32
-            const char *local = getenv("LOCALAPPDATA");
-            const auto dir = local && *local
-                ? std::filesystem::path(local) / "Neo98" / "Logs"
-                : std::filesystem::path("build") / "Logs";
+            if (const char *local = getenv("LOCALAPPDATA"); local && *local)
+                dir = std::filesystem::path(local) / "Neo98" / "Logs";
+            else
+                dir = std::filesystem::path("build") / "Logs";
+#else
+            if (const char *xdg = getenv("XDG_STATE_HOME"); xdg && *xdg)
+                dir = std::filesystem::path(xdg) / "neo98" / "logs";
+            else if (const char *home = getenv("HOME"); home && *home)
+                dir = std::filesystem::path(home) / ".local" / "state" / "neo98" / "logs";
+            else
+                dir = std::filesystem::path("build") / "logs";
+#endif
             std::error_code ec;
             std::filesystem::create_directories(dir, ec);
             if (FILE *log = fopen((dir / "gpu_stats.log").string().c_str(), "a"))
@@ -1876,7 +1885,6 @@ class Vulkan final : public Gpu::Backend
                 fflush(log);
                 fclose(log);
             }
-#endif
         }
     }
     bool Open()
@@ -2496,14 +2504,20 @@ class Vulkan final : public Gpu::Backend
         if (diag_lit)
         {
             static FILE *diag_fp = []() -> FILE * {
-                char path[512] = "diag_lit.log";
+                std::filesystem::path path = "diag_lit.log";
 #ifdef _WIN32
-                if (const char *local = getenv("LOCALAPPDATA"))
-                {
-                    snprintf(path, sizeof path, "%s\\Neo98\\Logs\\diag_lit.log", local);
-                }
+                if (const char *local = getenv("LOCALAPPDATA"); local && *local)
+                    path = std::filesystem::path(local) / "Neo98" / "Logs" / "diag_lit.log";
+#else
+                if (const char *xdg = getenv("XDG_STATE_HOME"); xdg && *xdg)
+                    path = std::filesystem::path(xdg) / "neo98" / "logs" / "diag_lit.log";
+                else if (const char *home = getenv("HOME"); home && *home)
+                    path = std::filesystem::path(home) / ".local" / "state" / "neo98" / "logs" / "diag_lit.log";
 #endif
-                return fopen(path, "w");
+                std::error_code ec;
+                if (path.has_parent_path())
+                    std::filesystem::create_directories(path.parent_path(), ec);
+                return fopen(path.string().c_str(), "w");
             }();
             static std::map<unsigned long long, unsigned> seen;
             const uint64_t sig =
