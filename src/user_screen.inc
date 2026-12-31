@@ -519,6 +519,7 @@ bool gamma_active = false, gamma_ready = false;
 HostGamma host_gamma = nullptr;
 // The gamma of the ramp: 1 for the identity, 0 when it is no gamma curve.
 float gamma_curve = 1;
+float screen_brightness = 1;
 float GammaCurve()
 {
     const float middle = float(gamma_ramp[128]) / 65535;
@@ -548,22 +549,40 @@ void ApplyGamma()
     }
 }
 } // namespace
-void SetGammaRamp(const unsigned short *ramp)
+namespace
 {
-    GammaDefault();
-    bool identity = true;
+void GammaChanged()
+{
+    bool identity = true, plain = true;
     for (unsigned c = 0; c < 3; ++c)
         for (unsigned i = 0; i < 256; ++i)
         {
-            gamma_ramp[c * 256 + i] = ramp[c * 256 + i];
-            gamma_table[c][i] = (unsigned char)(ramp[c * 256 + i] >> 8);
+            const unsigned value = gamma_ramp[c * 256 + i];
+            if (value >> 8 != i) plain = false;
+            gamma_table[c][i] = screen_brightness == 1 ? (unsigned char)(value >> 8)
+                                                       : (unsigned char)(std::pow(float(value) / 65535, 1 / screen_brightness) * 255 + 0.5f);
             if (gamma_table[c][i] != i) identity = false;
         }
     gamma_active = !identity;
-    gamma_curve = identity ? 1 : GammaCurve();
+    gamma_curve = (plain ? 1 : GammaCurve()) * screen_brightness;
     if (host_gamma) host_gamma(gamma_curve > 0 ? gamma_curve : 1);
     PublishScreen();
     ++frame_serial;
+}
+} // namespace
+void SetGammaRamp(const unsigned short *ramp)
+{
+    GammaDefault();
+    for (unsigned i = 0; i < 768; ++i) gamma_ramp[i] = ramp[i];
+    GammaChanged();
+}
+void SetScreenBrightness(float gamma)
+{
+    if (!(gamma >= 0.5f && gamma <= 3) || (gamma == 1 && screen_brightness == 1)) return;
+    // The same value again counts too: a state brings a table of its own.
+    GammaDefault();
+    screen_brightness = gamma;
+    GammaChanged();
 }
 void SetHostGammaProvider(HostGamma provider)
 {

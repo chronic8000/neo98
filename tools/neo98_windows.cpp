@@ -1498,19 +1498,17 @@ int main(int argc, char **argv)
             fprintf(stderr, "NEO98 HOST hang %s\n", stalled ? "begin" : "end");
             SDL_SetWindowTitle(window, stalled ? "Neo98 Windows ARM64 (not responding)" : "Neo98 Windows ARM64");
         }
-        static bool fps_settings_loaded = false;
-        if (!fps_settings_loaded && X86::Application::gpu_backend)
-        {
-            session.app->ApplyGlideRegistrySettings();
-            fps_settings_loaded = true;
-        }
+        static const bool env_fps_osd = []() {
+            const char *e = getenv("NEO98_FPS_OSD");
+            return e && atoi(e) > 0;
+        }();
         static auto fps_window_start = now;
         static unsigned fps_last_presents = 0;
         static bool fps_title_active = false;
-        const bool fps_osd_on = X86::Application::gpu_backend && X86::Application::gpu_backend->FpsOsd();
+        const bool fps_osd_on = Gpu::preferences.frame_rate || env_fps_osd;
         if (fps_osd_on && !stalled)
         {
-            const unsigned cur_presents = session.app->HalPresents();
+            const unsigned cur_presents = X86::Application::SessionPresents();
             if (!fps_title_active)
             {
                 fps_last_presents = cur_presents;

@@ -42,7 +42,12 @@ class Painter
     VkPipelineLayout layout = VK_NULL_HANDLE;
     VkDescriptorSetLayout descriptors = VK_NULL_HANDLE;
     VkDescriptorPool pool = VK_NULL_HANDLE;
-    VkDescriptorSet set = VK_NULL_HANDLE;
+    // What a pass changes while the GPU may still run those before it. The
+    // renderer has three batches at most; one more, because the image of the
+    // screen is asked for before the oldest of them is waited for.
+    static constexpr unsigned Turns = 4;
+    VkDescriptorSet sets[Turns] = {};
+    unsigned turn = 0;
     VkSampler sampler = VK_NULL_HANDLE;
     std::vector<VkImageView> views;
     std::vector<VkFramebuffer> frames;
@@ -141,13 +146,15 @@ class Painter
         VkPipelineLayoutCreateInfo pl{VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO};
         pl.setLayoutCount = 1; pl.pSetLayouts = &descriptors; pl.pushConstantRangeCount = 1; pl.pPushConstantRanges = &constants;
         if (!Good(vkCreatePipelineLayout(device, &pl, nullptr, &layout), "pipeline layout")) return false;
-        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1};
+        VkDescriptorPoolSize size{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, Turns};
         VkDescriptorPoolCreateInfo dp{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
-        dp.maxSets = 1; dp.poolSizeCount = 1; dp.pPoolSizes = &size;
+        dp.maxSets = Turns; dp.poolSizeCount = 1; dp.pPoolSizes = &size;
         if (!Good(vkCreateDescriptorPool(device, &dp, nullptr, &pool), "descriptor pool")) return false;
         VkDescriptorSetAllocateInfo ds{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};
-        ds.descriptorPool = pool; ds.descriptorSetCount = 1; ds.pSetLayouts = &descriptors;
-        if (!Good(vkAllocateDescriptorSets(device, &ds, &set), "descriptor set")) return false;
+        VkDescriptorSetLayout layouts[Turns];
+        std::fill(std::begin(layouts), std::end(layouts), descriptors);
+        ds.descriptorPool = pool; ds.descriptorSetCount = Turns; ds.pSetLayouts = layouts;
+        if (!Good(vkAllocateDescriptorSets(device, &ds, sets), "descriptor set")) return false;
         VkSamplerCreateInfo sp{VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO};
         sp.magFilter = sp.minFilter = VK_FILTER_NEAREST;
         sp.addressModeU = sp.addressModeV = sp.addressModeW = VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE;
@@ -155,6 +162,7 @@ class Painter
     }
     void Paint(VkCommandBuffer command, VkImageView source, const VkViewport &viewport, const unsigned *maximum)
     {
+        const VkDescriptorSet set = sets[turn];
         VkDescriptorImageInfo image{sampler, source, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
         VkWriteDescriptorSet write{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
         write.dstSet = set; write.descriptorCount = 1; write.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
@@ -188,7 +196,7 @@ class Desktop final : public Painter
 {
     VkSurfaceKHR surface = VK_NULL_HANDLE;
     VkSwapchainKHR swapchain = VK_NULL_HANDLE;
-    VkSemaphore acquired = VK_NULL_HANDLE;
+    VkSemaphore acquired[Turns] = {};
     std::vector<VkSemaphore> finished;
     int surface_w = 0, surface_h = 0;
 #ifdef _WIN32
@@ -291,12 +299,15 @@ class Desktop final : public Painter
         if (!Good(vkGetPhysicalDeviceSurfaceSupportKHR(physical, family, surface, &supported), "queue") || !supported) return false;
         if (!MakeLayout()) return false;
         VkSemaphoreCreateInfo si{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
-        return Good(vkCreateSemaphore(device, &si, nullptr, &acquired), "acquire semaphore");
+        for (auto &semaphore : acquired)
+            if (!Good(vkCreateSemaphore(device, &si, nullptr, &semaphore), "acquire semaphore")) return false;
+        return true;
     }
     ~Desktop()
     {
         DropSwapchain();
-        if (device && acquired) vkDestroySemaphore(device, acquired, nullptr);
+        for (auto semaphore : acquired)
+            if (device && semaphore) vkDestroySemaphore(device, semaphore, nullptr);
         if (surface) vkDestroySurfaceKHR(instance, surface, nullptr);
     }
     void ReleaseSwapchain() { DropSwapchain(); }
@@ -306,21 +317,23 @@ class Desktop final : public Painter
         if (hwnd)
         {
             RECT rc{};
-            if (GetClientRect(hwnd, &rc))
-            {
-                w = rc.right - rc.left;
-                h = rc.bottom - rc.top;
-            }
+            if (!GetClientRect(hwnd, &rc) || rc.right <= rc.left || rc.bottom <= rc.top)
+                return false;
+            w = int(rc.right - rc.left);
+            h = int(rc.bottom - rc.top);
         }
 #endif
         if (w <= 0 || h <= 0) return false;
-        if ((!swapchain || surface_w != w || surface_h != h) && !MakeSwapchain(w, h)) return false;
-        auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
+        if ((!swapchain || extent.width != unsigned(w) || extent.height != unsigned(h)) && !MakeSwapchain(w, h)) return false;
+        const unsigned next = (turn + 1) % Turns;
+        auto result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired[next], VK_NULL_HANDLE, &index);
         if (result == VK_ERROR_OUT_OF_DATE_KHR) {
             if (!MakeSwapchain(w, h)) return false;
-            result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired, VK_NULL_HANDLE, &index);
+            result = vkAcquireNextImageKHR(device, swapchain, UINT64_MAX, acquired[next], VK_NULL_HANDLE, &index);
         }
-        return result == VK_SUBOPTIMAL_KHR || Good(result, "acquire");
+        if (result != VK_SUBOPTIMAL_KHR && !Good(result, "acquire")) return false;
+        turn = next;
+        return true;
     }
     void Record(VkCommandBuffer command, VkImageView source, int w, int h, const unsigned *maximum)
     {
@@ -328,7 +341,7 @@ class Desktop final : public Painter
         Paint(command, source, {std::floor((extent.width - w * scale) / 2),
                                 std::floor((extent.height - h * scale) / 2), w * scale, h * scale, 0, 1}, maximum);
     }
-    VkSemaphore Available() const { return acquired; }
+    VkSemaphore Available() const { return acquired[turn]; }
     VkSemaphore Finished() const { return finished[index]; }
     bool Present()
     {
@@ -503,7 +516,7 @@ class Buffers final : public Painter
         }
     }
     // The picture the screen does not show is the next one to draw.
-    void Next() { index ^= 1; }
+    void Next() { index ^= 1; turn = (turn + 1) % Turns; }
     // Draws it anew: `area` of it is the
     // guest's, the rest black.
     void Record(VkCommandBuffer command, VkImageView source, const VkViewport &area, const unsigned *maximum)

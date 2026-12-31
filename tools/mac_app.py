@@ -4,6 +4,7 @@
 
     python3 neo98.py app # the bundle
     python3 neo98.py dmg # the bundle in a disk image with a link to /Applications
+                         # (build/Neo98-Intel.dmg on an Intel Mac)
 
 The bundle carries everything the host reads at run time, so it starts on a
 Mac without this checkout, without Homebrew and without Python:
@@ -38,6 +39,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import platform
 import plistlib
 import re
 import shutil
@@ -51,20 +53,24 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(ROOT / 'tools'))
 
+import build_host_devices  # noqa: E402
+from included_soundfont import install as install_soundfont  # noqa: E402
+from update_app import PACKAGES  # noqa: E402
+
 BUILD = ROOT / 'build'
 APP = BUILD / 'Neo98.app'
-DMG = BUILD / 'Neo98.dmg'
+# The processor this app is for, by the names of tools/update_app.py.
+PLATFORM = 'macos-x64' if platform.machine() == 'x86_64' else 'macos-arm64'
+DMG = BUILD / PACKAGES[PLATFORM]
 IDENTIFIER = 'at.andreas-horvath.neo98'
 # The Python files of the assistant, relative to tools/. setup_win98.py with
 # --user and win98_import.py import nothing else.
-SETUP_FILES = ('setup_win98.py', 'direct_setup.py', 'win98_import.py', 'win98_c.py', 'win98_folder.py', 'win98_short_names.py',
+SETUP_FILES = ('setup_win98.py', 'direct_setup.py', 'win98_import.py', 'win98_c.py', 'win98_folder.py', 'win98_short_names.py', 'win98_names.py',
                'win98_time_zone.py', 'win98_glide_driver.py', 'win98_first_boot.py', 'win98_cabs.py', 'win98_iso.py', 'win98_source.py', 'win98_boot.py',
                'import_registry.py', 'provenance.py', 'win98_isos.json', 'update_app.py')
 # direct_setup: the setup without QEMU, which setup_win98.py takes once the Mac has a neo98-cli (tools/direct_setup.py).
 SETUP_DIRECTORIES = ('freedos_boot', 'direct_setup')
 SYSTEM_PREFIXES = ('/usr/lib/', '/System/')
-
-from included_soundfont import install as install_soundfont  # noqa: E402
 
 
 # --- The icon -------------------------------------------------------------
@@ -414,6 +420,7 @@ def info_plist(version, revision, minimum):
         'LSApplicationCategoryType': 'public.app-category.utilities', 'NSHighResolutionCapable': True,
         'NSCameraUsageDescription': 'Neo98 shares the camera with Windows 98 when requested.',
         'NSMicrophoneUsageDescription': 'Neo98 shares the microphone with Windows 98 when a program records audio.',
+        'NSLocalNetworkUsageDescription': 'Neo98 connects Windows 98 to the computers and shared folders of your local network.',
         'NSLocationWhenInUseUsageDescription': 'Neo98 needs location permission to display Wi-Fi network names.',
         'NSLocationUsageDescription': 'Neo98 needs location permission to display Wi-Fi network names.',
         'NSPrincipalClass': 'NSApplication', 'NSSupportsAutomaticGraphicsSwitching': True,
@@ -568,9 +575,9 @@ def build_app(build=True, target=APP):
     shutil.copyfile(ROOT / 'docs/FREEDOS-BOOT.md', resources / 'FREEDOS-BOOT.md')
     install_soundfont(resources, bool(published_version()))
     build_icon(resources / 'Neo98.icns', target.with_name(target.name + '.icon'))
-    write_release(resources, 'macos-arm64')
+    write_release(resources, PLATFORM)
     commit = revision()
-    for name in ('NEO98HW.EXE', 'NEO98CAP.DRV', 'NEO98FF.DLL', 'CAMERA.EXE', 'CAMERA.LNK'):
+    for name in build_host_devices.FILES:
         shutil.copy2(ROOT / 'build/host-devices' / name, resources / name)
     for name in (('MEDIACTR.EXE', 'MEDIACTR.LNK', 'service.neo98')
                  if with_host_media() else ()):

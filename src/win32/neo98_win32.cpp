@@ -2138,4 +2138,27 @@ void cfmakeraw(struct termios *out)
         *out = {};
 }
 
+long random(void)
+{
+    return long((unsigned(rand()) << 16) ^ unsigned(rand())) & 0x7fffffffL;
+}
+
+void srandom(unsigned seed)
+{
+    srand(seed);
+}
+
+int getlogin_r(char *buf, size_t size)
+{
+    if (!buf || size == 0)
+        return EINVAL;
+    DWORD len = DWORD(size);
+    if (!GetUserNameA(buf, &len))
+    {
+        buf[0] = '\0';
+        return ENOENT;
+    }
+    return 0;
+}
+
 } // extern "C"

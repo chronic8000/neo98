@@ -6,10 +6,12 @@
 #include "../src/render_profile.h"
 #include "../src/usb_keys.h"
 #include "host_audio.h"
+#include "host_fps_title.h"
 #include "host_clipboard_linux.h"
 #include "host_gpu.h"
 #include "host_input_linux.h"
 #include "host_menu_linux.h"
+#include "host_mouse_way_linux.h"
 #include "host_mouse_buttons.h"
 #include "host_scroll_linux.h"
 #include "host_seamless_linux.h"
@@ -66,8 +68,7 @@ MouseHold mouse_hold;
 int last_mouse_x = -1, last_mouse_y = -1;
 // NEO98_POINTER_TRACE=1 prints each warp of the pointer for a guest.
 const bool pointer_trace = getenv("NEO98_POINTER_TRACE") && *getenv("NEO98_POINTER_TRACE") == '1';
-// The mouse of the input script (hand=, press=, release=) in SDL's events.
-constexpr Uint32 ScriptMouse = 0x5c51;
+using LinuxHost::ScriptMouse;
 bool MouseRecentres()
 {
     if (mouse_hold.next < 4) return false;
@@ -396,6 +397,7 @@ int main(int argc, char **argv)
             SDL_Quit();
         }
     } sdl;
+    LinuxHost::MouseWay mouse_way;
     SDL_Rect usable = {};
     if (options.seamless)
     {
@@ -556,6 +558,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", SDL_GetError());
         return 1;
     }
+    mouse_way.Attach(window.get());
     if (!LinuxGtk::Create(window.get()))
     {
         fprintf(stderr, "Could not initialize GTK.\n");
@@ -602,6 +605,7 @@ int main(int argc, char **argv)
         SDL_Renderer *renderer;
         LinuxHost::Seamless *seamless;
         bool *enabled;
+        LinuxHost::MouseWay *way;
     };
     bool seamless_enabled = options.seamless;
     // A click on a window of the seamless view that has no focus is the
@@ -611,7 +615,7 @@ int main(int argc, char **argv)
     };
     first_click(seamless_enabled);
     User::SetHostWindowSurfaces(seamless_enabled && LinuxGtk::wayland_canvas);
-    CursorMove cursor_move{renderer.get(), &seamless, &seamless_enabled};
+    CursorMove cursor_move{renderer.get(), &seamless, &seamless_enabled, &mouse_way};
     X86::Application::SetHostCursorProvider(&cursor_move, [](void *context, int x, int y) {
         auto &move = *static_cast<CursorMove *>(context);
         if (*move.enabled)
@@ -642,7 +646,7 @@ int main(int argc, char **argv)
             printf("NEO98 HOST POINTER warp window=%d,%d size=%dx%d centre=%d\n", window_x, window_y, ww, wh, centre ? 1 : 0);
             fflush(stdout);
         }
-        SDL_WarpMouseInWindow(SDL_RenderGetWindow(renderer), window_x, window_y);
+        move.way->Warp(window_x, window_y);
     });
     struct CursorProvider
     {
@@ -668,7 +672,6 @@ int main(int argc, char **argv)
     });
     LinuxHost::native_input = [&](const std::string &action,const std::string &value) { return seamless.Input(action,value); };
     User::ShowPointer(true);
-    const unsigned language = HostKeymap::Language();
     HostMenu::State menu;
     LinuxScroll::Wheel host_wheel;
     LinuxHost::scroll_input = [&](bool trackpad, double up, double right, bool first, bool momentum) {
@@ -1104,7 +1107,7 @@ int main(int argc, char **argv)
                 MouseCapture("the pause is over");
                 int window_x = 0, window_y = 0;
                 SDL_RenderLogicalToWindow(renderer.get(), float(last_mouse_x), float(last_mouse_y), &window_x, &window_y);
-                SDL_WarpMouseInWindow(window.get(), window_x, window_y);
+                mouse_way.Warp(window_x, window_y);
                 printf("NEO98 HOST pause pointer back canvas=%d,%d window=%d,%d\n", last_mouse_x, last_mouse_y,
                        window_x, window_y);
             }
@@ -1147,7 +1150,7 @@ int main(int argc, char **argv)
                 SDL_RenderWindowToLogical(renderer.get(), px + x, py + y, &logical_x, &logical_y);
                 deliver_motion(int(logical_x), int(logical_y), x, y);
             }
-            SDL_WarpMouseInWindow(window.get(), px + x, py + y);
+            mouse_way.Warp(px + x, py + y);
             return true;
         }
         if (action == "motion")
@@ -1392,6 +1395,7 @@ int main(int argc, char **argv)
         if (changed) last_input_time = std::chrono::steady_clock::now();
     };
     bool was_waiting = false, hang_now = false;
+    HostFpsTitle fps_title;
     unsigned hang_seconds_shown = 0;
     const bool headless = SDL_GetCurrentVideoDriver() && !strcmp(SDL_GetCurrentVideoDriver(), "dummy");
     // The window has the canvas the machine starts with before the guest
@@ -1638,6 +1642,8 @@ int main(int argc, char **argv)
             else if (event.type == SDL_KEYDOWN && (event.key.keysym.mod & KMOD_CTRL) &&
                      (event.key.keysym.mod & KMOD_SHIFT) && event.key.keysym.sym == SDLK_p)
                 HostMenu::Perform("pause", nullptr);
+            else if (event.type == SDL_KEYMAPCHANGED)
+                HostKeymap::Follow();
             else if (event.type == SDL_KEYDOWN || event.type == SDL_KEYUP)
             {
                 const auto mods = event.key.keysym.mod;
@@ -1645,7 +1651,8 @@ int main(int argc, char **argv)
                                (mods & KMOD_LALT ? 4 : 0) | (mods & KMOD_LGUI ? 8 : 0) |
                                (mods & KMOD_RCTRL ? 16 : 0) | (mods & KMOD_RSHIFT ? 32 : 0) |
                                (mods & KMOD_RALT ? 64 : 0) | (mods & KMOD_RGUI ? 128 : 0);
-                if (language != 0x409 && (mods & KMOD_RALT))
+                const unsigned language = HostKeymap::Language();
+                if ((mods & KMOD_RALT) && Win98KeyboardTranslate::HasAltGr(language))
                     usb |= 1;
                 if (!machine_paused) session.app->KeyboardModifiers(usb);
                 auto key = UsbKeys::Map(event.key.keysym.scancode, language, mods & KMOD_NUM);
@@ -2255,56 +2262,13 @@ int main(int argc, char **argv)
                 fflush(stderr);
             }
             // The window title says it, as on macOS.
-            static bool fps_settings_loaded = false;
-            if (!fps_settings_loaded && X86::Application::gpu_backend)
-            {
-                session.app->ApplyGlideRegistrySettings();
-                fps_settings_loaded = true;
-            }
-            static auto fps_window_start = now;
-            static unsigned fps_last_presents = 0;
-            static unsigned fps_shown = 0;
-            static bool fps_active = false;
-            bool fps_changed = false;
-            const bool fps_osd_on = X86::Application::gpu_backend && X86::Application::gpu_backend->FpsOsd();
-            if (fps_osd_on && !stalled && !machine_paused)
-            {
-                const unsigned cur_presents = session.app->HalPresents();
-                if (!fps_active)
-                {
-                    fps_last_presents = cur_presents;
-                    fps_window_start = now;
-                    fps_active = true;
-                }
-                const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(now - fps_window_start).count();
-                if (elapsed >= 1000)
-                {
-                    const unsigned delta = cur_presents - fps_last_presents;
-                    const unsigned fps = delta > 0 ? unsigned((delta * 1000ull) / (elapsed ? elapsed : 1)) : 0;
-                    if (fps != fps_shown)
-                    {
-                        fps_shown = fps;
-                        fps_changed = true;
-                    }
-                    fps_window_start = now;
-                    fps_last_presents = cur_presents;
-                }
-            }
-            else if (fps_active)
-            {
-                fps_active = false;
-                if (fps_shown != 0)
-                {
-                    fps_shown = 0;
-                    fps_changed = true;
-                }
-            }
+            const bool fps_changed = fps_title.Update(now, X86::Application::SessionPresents(), stalled || machine_paused);
             if (LinuxGtk::shell && (stalled != hang_now || stalled_seconds != hang_seconds_shown || fps_changed))
             {
                 const std::string name = preferences.Game().empty() ? "Neo98" : preferences.GameName();
                 const std::string title =
                     stalled ? name + " [unresponsive for " + std::to_string(stalled_seconds) + " s]"
-                            : (fps_shown > 0 ? name + " - " + std::to_string(fps_shown) + " FPS" : name);
+                            : fps_title.Shown() ? name + " - " + std::to_string(fps_title.Shown()) + " FPS" : name;
                 gtk_window_set_title(GTK_WINDOW(LinuxGtk::shell), title.c_str());
             }
             hang_now = stalled;

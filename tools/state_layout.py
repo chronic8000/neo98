@@ -34,11 +34,14 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+# On the Mac: the one of the LLVM that compiles, of Homebrew without another (/usr/local on Intel).
 DWARFDUMP = os.environ.get('NEO98_DWARFDUMP') or (
     shutil.which('llvm-dwarfdump')
     or (r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe' if Path(r'C:\msys64\clangarm64\bin\llvm-dwarfdump.exe').is_file()
         else r'C:\msys64\clang64\bin\llvm-dwarfdump.exe')
-    if sys.platform == 'win32' else '/opt/homebrew/opt/llvm/bin/llvm-dwarfdump')
+    if sys.platform == 'win32' else next(
+        (path for folder in (os.environ.get('NEO98_LLVM_BIN'), '/opt/homebrew/opt/llvm/bin', '/usr/local/opt/llvm/bin')
+         if folder and os.path.isfile(path := folder + '/llvm-dwarfdump')), '/opt/homebrew/opt/llvm/bin/llvm-dwarfdump'))
 CACHE = ROOT / 'build/native-app/state-layout-cache'
 RULES = Path(os.environ.get('NEO98_STATE_RULES') or ROOT / 'src/state_rules')
 

@@ -16,12 +16,15 @@ def spellings(path):
     """Key names of an export as written (regdiff.load folds them)."""
     return {m.group(1).lower(): m.group(1).rsplit('\\', 1)[-1] for m in re.finditer(r'^\[([^\]\r\n]+)\]', path.read_bytes().decode('latin-1'), re.M)}
 def keyboard(registry, flat, system):
-    """The .KBD file of the CD's language, which Setup copies beside KBDUS.KBD: Keyboard Layouts\\<locale>, "layout file"."""
+    """The .KBD file of the CD's language, which Setup copies beside KBDUS.KBD: Keyboard Layouts\\<locale>, "layout file".
+
+    The files of all other layouts (40 KB) come too: the host looks among them for the one of its own keyboard
+    (docs/KEYBOARD-MAP.md), and the Keyboard applet need not open the cabinets for a language somebody adds."""
     text = lambda key, name: registry.get(key, {}).get(name, '""').strip('"')
     locale = text('hkey_users\\.default\\control panel\\international', 'locale').lower()
     name = text('hkey_local_machine\\system\\currentcontrolset\\control\\keyboard layouts\\' + locale, 'layout file')
-    source = child(flat, name) if name else None
-    if source and not child(system, name): shutil.copy2(source, system / name.upper())
+    for source in sorted(flat.iterdir()) if flat.is_dir() else ():
+        if source.suffix.lower() == '.kbd' and not child(system, source.name): shutil.copy2(source, system / source.name.upper())
     return name
 def main():
     drive = Path(sys.argv[1]) / 'C'; windows = child(drive, 'windows')

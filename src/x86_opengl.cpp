@@ -212,21 +212,28 @@ class OpenGLGuest final : public OpenGL::Guest
         const unsigned count = app.Read32(batch->second.queue);
         if (!count) return;
         if (count > OpenGLBatch::Capacity) { app.Fail("Corrupt OpenGL command batch"); return; }
-        std::vector<OpenGLBatch::Command> commands(count);
-        if (!app.Read(batch->second.queue + OpenGLBatch::HeaderBytes, commands.data(), count * sizeof(commands[0]))) return;
+        OpenGLBatch::Command commands[OpenGLBatch::Capacity];
+        if (!app.Read(batch->second.queue + OpenGLBatch::HeaderBytes, commands, count * sizeof(commands[0]))) return;
         app.Write32(batch->second.queue, 0);
         auto current = st.current.find(thread);
         if (current == st.current.end()) return;
         auto *context = app.OpenGLContext(current->second);
         if (!context) return;
-        for (const auto &command : commands)
+        for (unsigned i = 0; i < count; ++i)
         {
+            auto &command = commands[i];
             if (!OpenGLBatch::Eligible(command.slot)) { app.Fail("Invalid OpenGL batch entry"); return; }
             const auto &entry = *OpenGLBatch::Entry(command.slot);
             ++app.api_calls;
             ++app.fast_gate_calls;
             const unsigned token = app.api_ring.Begin(app.OpenGLIcdModule(), entry.name, thread, 0,
                                                       command.args, entry.argument_bytes / 4);
+            if (OpenGLBatch::FourBytes(command.slot))
+            {
+                const unsigned bytes = command.args[0];
+                for (unsigned k = 0; k < 4; ++k) command.args[k] = bytes >> k * 8 & 255;
+                command.slot = Win98OpenGL::Slot::Color4ub;
+            }
             context->Call(command.slot, command.args, *this);
             app.api_ring.Finish(token, 0);
         }
@@ -259,26 +266,31 @@ class OpenGLGuest final : public OpenGL::Guest
         }
         std::vector<unsigned> table(Win98OpenGL::DispatchCount + 1);
         if (!app.Read(st.table, table.data(), unsigned(table.size() * 4))) return st.table;
-        const unsigned header[] = {0, app.NewImport(app.OpenGLIcdModule(), "NEO98BatchFlush", 0), 0, 0};
+        const unsigned header[4] = {0, app.NewImport(app.OpenGLIcdModule(), "NEO98BatchFlush", 0), OpenGLBatch::Slots, 0};
         if (!header[1] || !app.Store(batch.queue, header, sizeof header)) return st.table;
         std::vector<unsigned char> code(OpenGLBatch::Slots * 32, 0xcc);
         for (unsigned index = 0; index < OpenGLBatch::Slots; ++index)
         {
             const unsigned slot = OpenGLBatch::Slot(index);
             if (!OpenGLBatch::Eligible(slot)) continue;
-            const unsigned words = OpenGLBatch::Entry(slot)->argument_bytes / 4;
+            const unsigned value = OpenGLBatch::ByValue(slot);
+            const bool pointer = value != ~0u || OpenGLBatch::FourBytes(slot);
+            const unsigned own = OpenGLBatch::Entry(slot)->argument_bytes / 4;
+            const unsigned words = value != ~0u ? OpenGLBatch::Entry(value)->argument_bytes / 4 : own;
             const unsigned at = index * 32;
             unsigned pos = at;
             auto byte = [&](unsigned char b) { code[pos++] = b; };
             auto word = [&](unsigned w) { memcpy(code.data() + pos, &w, 4); pos += 4; };
-            // lea eax,[esp+4]; push eax; push argc; push slot; push queue;
-            // call Record; ret argument_bytes. Record pops its four arguments.
-            for (unsigned char b : {0x8d, 0x44, 0x24, 0x04, 0x50, 0x6a}) byte(b);
+            // lea eax,[esp+4], or mov for the values the argument points to;
+            // push eax; push argc; push slot; push queue; call Record;
+            // ret argument_bytes. Record pops its four arguments.
+            byte(pointer ? 0x8b : 0x8d);
+            for (unsigned char b : {0x44, 0x24, 0x04, 0x50, 0x6a}) byte(b);
             byte(static_cast<unsigned char>(words));
-            byte(0x68); word(slot);
+            byte(0x68); word(value != ~0u ? value : slot);
             byte(0x68); word(batch.queue);
             byte(0xe8); word(st.batch_common - (batch.code + pos + 4));
-            byte(0xc2); byte(static_cast<unsigned char>(words * 4)); byte(0);
+            byte(0xc2); byte(static_cast<unsigned char>(own * 4)); byte(0);
             if (slot < Win98OpenGL::DispatchCount) table[slot + 1] = batch.code + at;
         }
         if (!app.Store(batch.code, code.data(), unsigned(code.size())) ||
@@ -323,6 +335,16 @@ void Application::OpenGLStateSync()
     for (const auto &batch : opengl->batches) guest.Drain(batch.first);
     for (auto &context : opengl->contexts)
         if (context) context->StateSync();
+}
+// A state of 0.2.45 or older has the buffers in the context and counts the
+// handles in each of them.
+void Application::OpenGLStateLoaded()
+{
+    if (!opengl) return;
+    for (const auto &context : opengl->contexts)
+        if (context) context->StateHandles();
+    for (const auto &context : opengl->contexts)
+        if (context) context->StateLoaded();
 }
 
 // The client area of a window, the size the buffers of a context follow. One
@@ -407,7 +429,7 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
     source.bits = const_cast<unsigned char *>(picture.bits);
     gpu_backend->Sync(source, false);
     const DibEng::Bitmap bitmap{const_cast<unsigned char *>(picture.bits), picture.width, picture.height, picture.pitch, 32};
-    Gdi::CopySurface(dc, 0, 0, bitmap);
+    Gdi::CopyPicture(dc, bitmap, picture.dither);
     CountHalPresent();
     User::DrawingChanged(dc);
     User::ReleaseDC(hwnd, dc);
@@ -532,6 +554,16 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
         if (!context) return 0;
         const unsigned hwnd = User::WindowFromDC(a[0]);
         if (hwnd) st.context_windows[a[1] - 1] = hwnd;
+        OpenGL::Context *beside = nullptr;
+        bool shared = false; // with a context of the window it leaves
+        for (unsigned i = 0; i < st.contexts.size(); ++i)
+        {
+            if (i == a[1] - 1 || !st.contexts[i]) continue;
+            shared |= context->SameWindow(*st.contexts[i]);
+            if (!beside && st.context_windows[i] == st.context_windows[a[1] - 1] &&
+                st.contexts[i]->PixelFormat().double_buffer == context->PixelFormat().double_buffer)
+                beside = st.contexts[i].get();
+        }
         int width = 1, height = 1;
         ClientSize(st.context_windows[a[1] - 1], width, height);
         if (st.scanout)
@@ -539,6 +571,7 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
             if (User::ScanoutBits() == st.scanout) User::SettleScanout();
             st.scanout = nullptr;
         }
+        if (beside || shared) context->JoinWindow(beside);
         context->Drawable(width, height);
         st.current[thread] = a[1];
         if (!st.table)
@@ -613,9 +646,12 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
                 const auto batch = st.batches.find(thread);
                 unsigned res = 0;
                 if (batch != st.batches.end() && OpenGLBatch::Eligible(e.entry))
-                    res = batch->second.code + OpenGLBatch::Index(e.entry) * 32;
-                else
-                    NativeProcedure(OpenGLIcdModule(), e.name, 0, &res, false);
+                {
+                    const unsigned slots = Read32(batch->second.queue + OpenGLBatch::HeaderSlots * 4);
+                    if (OpenGLBatch::Index(e.entry) < (slots ? slots : OpenGLBatch::FirstSlots))
+                        return batch->second.code + OpenGLBatch::Index(e.entry) * 32;
+                }
+                NativeProcedure(OpenGLIcdModule(), e.name, 0, &res, false);
                 return res;
             }
 #ifdef _WIN32
@@ -718,5 +754,6 @@ OpenGL::Context *Application::OpenGLContext(unsigned) { return nullptr; }
 void Application::OpenGLPresent(unsigned, const OpenGL::Picture &) {}
 void Application::OpenGLRelease() { delete opengl; opengl = nullptr; }
 void Application::OpenGLStateSync() {}
+void Application::OpenGLStateLoaded() {}
 } // namespace X86
 #endif

@@ -6,7 +6,7 @@ from pathlib import Path
 import platform
 import sys
 
-TARGETS = ('auto', 'macos-arm64', 'linux-x64', 'linux-arm64', 'rpi5', 'windows-arm64', 'windows-x64')
+TARGETS = ('auto', 'macos-arm64', 'macos-x64', 'linux-x64', 'linux-arm64', 'rpi5', 'windows-arm64', 'windows-x64')
 LINUX = ('linux-x64', 'linux-arm64', 'rpi5')
 GPUS = ('auto', 'metal', 'vulkan', 'none')
 
@@ -37,6 +37,7 @@ def resolve(target='auto', gpu='auto', *, cli=False):
     local = ('linux-x64' if sys.platform == 'linux' and machine in ('x86_64', 'amd64') else
              'linux-arm64' if sys.platform == 'linux' and machine in ('arm64', 'aarch64') else
              'macos-arm64' if sys.platform == 'darwin' and machine in ('arm64', 'aarch64') else
+             'macos-x64' if sys.platform == 'darwin' and machine == 'x86_64' else
              'windows-arm64' if sys.platform == 'win32' and machine in ('arm64', 'aarch64') else
              'windows-x64' if sys.platform == 'win32' and machine in ('x86_64', 'amd64') else None)
     if target not in TARGETS or gpu not in GPUS:
@@ -46,7 +47,7 @@ def resolve(target='auto', gpu='auto', *, cli=False):
         raise RuntimeError('This is a 32-bit system. On a Raspberry Pi install the 64-bit Raspberry Pi OS '
                            '(docs/RASPBERRY-PI.md)')
     if local is None:
-        raise RuntimeError('The host requires macOS ARM64, Linux x86_64, Linux ARM64 (including Raspberry Pi 4/5), Windows ARM64 or Windows x64')
+        raise RuntimeError('The host requires macOS, Linux x86_64, Linux ARM64 (including Raspberry Pi 4/5), Windows ARM64 or Windows x64')
     if target == 'rpi5':
         if local != 'linux-arm64':
             raise RuntimeError(f'--target rpi5 cannot build on {sys.platform} {machine}; requires Linux ARM64')
