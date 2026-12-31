@@ -1063,6 +1063,13 @@ JIT_HELPERS = '''
 static inline void dyn_mem_write(void) { pthread_jit_write_protect_np(0); }
 static inline void dyn_mem_execute(void) { pthread_jit_write_protect_np(1); }
 static inline void dyn_cache_invalidate(const void *start, size_t size) { sys_icache_invalidate(const_cast<void *>(start), size); }
+#elif defined(_WIN32)
+#include <windows.h>
+static inline void dyn_mem_write(void) {}
+static inline void dyn_mem_execute(void) {}
+static inline void dyn_cache_invalidate(const void *start, size_t size) {
+    FlushInstructionCache(GetCurrentProcess(), start, size);
+}
 #else
 #if defined(__linux__)
 // Pages from mmap: 4 KiB inside a block of malloc cannot be made executable
@@ -1170,7 +1177,7 @@ def patch_armv8(text):
 	cache_flush((char *)block_start, (char *)(block_start+block_size));
 }''', '''static void cache_block_closing(const Bit8u* block_start,Bitu block_size) {
 	//flush cache
-#if defined(DBP_NEO98_MAP_JIT)
+#if defined(DBP_NEO98_MAP_JIT) || defined(_WIN32)
 	dyn_cache_invalidate(block_start, block_size); // NEO98
 #else
 	cache_flush((char *)block_start, (char *)(block_start+block_size));
@@ -2013,7 +2020,7 @@ EXTRA['neo98_resume.h'] = ROOT / 'tools/dosbox_pure_resume.h'
 EXTRA['neo98_resume.inc'] = ROOT / 'tools/dosbox_pure_resume.inc'
 INCLUDED_BY['neo98_resume.inc'] = 'src/cpu/callback.cpp'
 EXTRA['neo98_dynrec_unwind.h'] = ROOT / ('tools/dosbox_pure_dynrec_unwind_linux.h'
-                                         if sys.platform != 'darwin' and platform.machine() in ('aarch64', 'arm64')
+                                         if sys.platform.startswith('linux') and platform.machine().lower() in ('aarch64', 'arm64')
                                          else 'tools/dosbox_pure_dynrec_unwind.h')
 INCLUDED_BY['neo98_dynrec_unwind.h'] = 'src/cpu/core_dynrec.cpp'
 EXPORTS += ['_DBP_Neo98ResumeSize', '_DBP_Neo98ResumeSave', '_DBP_Neo98ResumeLoad', '_DBP_Neo98ResumeLegacySafe']
