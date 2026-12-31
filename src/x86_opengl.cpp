@@ -401,7 +401,7 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
     int screen_width = 0, screen_height = 0, screen_depth = 0;
     User::ScreenMode(screen_width, screen_height, screen_depth);
     Gdi::RECT client{}, clip{};
-    const bool fullscreen = screen_depth == 32 &&
+    const bool fullscreen = (screen_depth == 32 || screen_depth == 16) &&
         picture.width == screen_width && picture.height == screen_height &&
         User::IsVisible(hwnd) && User::ClientScreenRect(hwnd, &client) &&
         client.left == 0 && client.top == 0 && client.right >= screen_width && client.bottom >= screen_height &&

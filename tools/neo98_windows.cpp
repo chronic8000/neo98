@@ -947,10 +947,13 @@ int main(int argc, char **argv)
     }
     bool scanout_enabled = vulkan_desktop;
     if (vulkan_desktop)
+    {
         User::SetHostScanoutProvider(&scanout_enabled, [](void *context, const unsigned char *bits, bool read) {
             if (read) { HostVulkan::ReadScanout(bits); return true; }
             return *static_cast<bool *>(context) && HostVulkan::CanPresent(bits);
         });
+        User::SetHostGammaProvider(HostVulkan::SetGamma);
+    }
 #else
     bool vulkan_desktop = false;
 #endif
@@ -1391,6 +1394,7 @@ int main(int argc, char **argv)
                         HostVulkan::ReadScanout(scanout_bits);
                         scanout_enabled = vulkan_desktop = false;
                         User::SetHostScanoutProvider(nullptr, nullptr);
+                        User::SetHostGammaProvider(nullptr);
                         HostVulkan::Detach();
                     }
                     else
@@ -1422,6 +1426,7 @@ int main(int argc, char **argv)
                             HostVulkan::ReadScanout(scanout_bits);
                         scanout_enabled = vulkan_desktop = false;
                         User::SetHostScanoutProvider(nullptr, nullptr);
+                        User::SetHostGammaProvider(nullptr);
                         HostVulkan::Detach();
                     }
                 }

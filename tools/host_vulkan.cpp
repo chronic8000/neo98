@@ -2538,8 +2538,8 @@ class Vulkan final : public Gpu::Backend, private Batch
     {
         const bool is_qualcomm_native = properties.vendorID == 0x5143;
         const bool is_broadcom_v3dv = properties.vendorID == 0x14e4;
-        const size_t max_descs = is_qualcomm_native ? 128 : (is_broadcom_v3dv ? 512 : 1024);
-        const size_t max_bytes = is_qualcomm_native ? (BatchBytes / 4) : (is_broadcom_v3dv ? (BatchBytes / 2) : BatchBytes);
+        const size_t max_descs = (is_qualcomm_native || is_broadcom_v3dv) ? 512 : 1024;
+        const size_t max_bytes = (is_qualcomm_native || is_broadcom_v3dv) ? (BatchBytes / 2) : BatchBytes;
         if (descriptor_sets.size() < max_descs && transform_sets.size() < TransformSets && draws.taken + uploads.taken < max_bytes)
             return true;
         const auto saved_target = target, saved_depth = depth;
