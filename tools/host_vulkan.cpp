@@ -690,8 +690,6 @@ class Vulkan final : public Gpu::Backend
         descriptor_pool = s.descriptor_pool;
         draws.blocks.swap(s.draws);
         uploads.blocks.swap(s.uploads);
-        Reset(draws);
-        Reset(uploads);
         retired.swap(s.retired);
         pending = s.pending;
     }
