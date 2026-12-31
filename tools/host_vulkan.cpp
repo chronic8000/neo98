@@ -9,6 +9,7 @@
 #include <cstddef>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
@@ -99,6 +100,7 @@ struct Batch
     VkFence fence = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
     std::unordered_map<std::string, VkDescriptorSet> descriptor_sets;
+    std::string descriptor_key;
     // One for each buffer that holds a Transform, and the last one written.
     std::map<VkBuffer, VkDescriptorSet> transform_sets;
     Slice transform_at;
@@ -1301,9 +1303,9 @@ class Vulkan final : public Gpu::Backend, private Batch
         u.flags[0] = state.render[28];
         u.w_range = {{state.w_near, state.w_far > state.w_near ? state.w_far : state.w_near + 1, 0, 0}};
         const size_t uniform_size = glide ? sizeof *glide : sizeof u;
-        std::string key;
+        descriptor_key.clear();
         auto append = [&](const void *data, size_t size)
-        { key.append(static_cast<const char *>(data), size); };
+        { descriptor_key.append(static_cast<const char *>(data), size); };
         const unsigned kind[] = {unsigned(glide != nullptr), unsigned(state.vertex_shader.tokens != nullptr),
                                  unsigned(state.pixel_shader.tokens != nullptr)};
         append(kind, sizeof kind);
@@ -1328,7 +1330,7 @@ class Vulkan final : public Gpu::Backend, private Batch
             append(state.ps_integers, sizeof state.ps_integers);
             append(state.ps_booleans, sizeof state.ps_booleans);
         }
-        auto cached = descriptor_sets.find(key);
+        auto cached = descriptor_sets.find(descriptor_key);
         if (cached != descriptor_sets.end())
             return cached->second;
         const Slice buffer = Acquire(uploads, uniform_size);
@@ -1397,9 +1399,61 @@ class Vulkan final : public Gpu::Backend, private Batch
                 vkUpdateDescriptorSets(device, 1, &write, 0, nullptr);
             }
         }
-        descriptor_sets.emplace(std::move(key), set);
+        descriptor_sets.emplace(descriptor_key, set);
         ++descriptor_count;
         return set;
+    }
+    std::filesystem::path PipelineCachePath() const
+    {
+        if (getenv("NEO98_NO_PIPELINE_CACHE")) return {};
+        std::filesystem::path dir;
+#ifdef _WIN32
+        if (const char *local = getenv("LOCALAPPDATA"); local && *local)
+            dir = std::filesystem::path(local) / "Neo98" / "vulkan-cache";
+#else
+        if (const char *xdg = getenv("XDG_CACHE_HOME"); xdg && *xdg)
+            dir = std::filesystem::path(xdg) / "neo98" / "vulkan";
+        else if (const char *home = getenv("HOME"); home && *home)
+            dir = std::filesystem::path(home) / ".cache" / "neo98" / "vulkan";
+#endif
+        if (dir.empty()) return {};
+        char name[96];
+        snprintf(name, sizeof name, "pipeline_cache_%08x_%08x.bin", properties.vendorID, properties.deviceID);
+        return dir / name;
+    }
+    bool ValidPipelineCacheHeader(const std::vector<unsigned char> &data) const
+    {
+        if (data.size() < 32) return false;
+        uint32_t size = 0, version = 0, vendor = 0, dev = 0;
+        memcpy(&size, data.data(), 4);
+        memcpy(&version, data.data() + 4, 4);
+        memcpy(&vendor, data.data() + 8, 4);
+        memcpy(&dev, data.data() + 12, 4);
+        return size >= 32 && version == VK_PIPELINE_CACHE_HEADER_VERSION_ONE &&
+               vendor == properties.vendorID && dev == properties.deviceID &&
+               memcmp(data.data() + 16, properties.pipelineCacheUUID, VK_UUID_SIZE) == 0;
+    }
+    void SavePipelineCache() const
+    {
+        if (!pipeline_cache || pipelines.empty()) return;
+        const auto path = PipelineCachePath();
+        if (path.empty()) return;
+        size_t size = 0;
+        if (vkGetPipelineCacheData(device, pipeline_cache, &size, nullptr) != VK_SUCCESS || size < 32)
+            return;
+        std::vector<unsigned char> data(size);
+        if (vkGetPipelineCacheData(device, pipeline_cache, &size, data.data()) != VK_SUCCESS)
+            return;
+        std::error_code ec;
+        std::filesystem::create_directories(path.parent_path(), ec);
+        auto tmp = path;
+        tmp += ".tmp";
+        FILE *f = fopen(tmp.string().c_str(), "wb");
+        if (!f) return;
+        const bool ok = fwrite(data.data(), 1, size, f) == size;
+        fclose(f);
+        if (ok) std::filesystem::rename(tmp, path, ec);
+        else std::filesystem::remove(tmp, ec);
     }
 
   public:
@@ -1461,7 +1515,10 @@ class Vulkan final : public Gpu::Backend, private Batch
                 if (p.second.first)
                     vkDestroyShaderModule(device, p.second.first, nullptr);
             if (pipeline_cache)
+            {
+                SavePipelineCache();
                 vkDestroyPipelineCache(device, pipeline_cache, nullptr);
+            }
             if (pool)
                 vkDestroyCommandPool(device, pool, nullptr);
             vkDestroyDevice(device, nullptr);
@@ -1627,9 +1684,36 @@ class Vulkan final : public Gpu::Backend, private Batch
                 !Good(vkCreateFence(device, &fi, nullptr, &batch->fence), "fence") ||
                 !Good(vkCreateDescriptorPool(device, &dpi, nullptr, &batch->descriptor_pool), "descriptor pool"))
                 return false;
+        descriptor_key.reserve(8192);
+        std::vector<unsigned char> cached_pipeline_data;
+        const auto cache_path = PipelineCachePath();
+        if (!cache_path.empty())
+        {
+            if (FILE *f = fopen(cache_path.string().c_str(), "rb"))
+            {
+                fseek(f, 0, SEEK_END);
+                const long len = ftell(f);
+                fseek(f, 0, SEEK_SET);
+                if (len >= 32)
+                {
+                    cached_pipeline_data.resize(size_t(len));
+                    if (fread(cached_pipeline_data.data(), 1, size_t(len), f) != size_t(len) ||
+                        !ValidPipelineCacheHeader(cached_pipeline_data))
+                        cached_pipeline_data.clear();
+                }
+                fclose(f);
+            }
+        }
         VkPipelineCacheCreateInfo pci{VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO};
-        if (!Good(vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache), "pipeline cache"))
-            return false;
+        pci.initialDataSize = cached_pipeline_data.size();
+        pci.pInitialData = cached_pipeline_data.empty() ? nullptr : cached_pipeline_data.data();
+        if (vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache) != VK_SUCCESS)
+        {
+            pci.initialDataSize = 0;
+            pci.pInitialData = nullptr;
+            if (!Good(vkCreatePipelineCache(device, &pci, nullptr, &pipeline_cache), "pipeline cache"))
+                return false;
+        }
         VkShaderModuleCreateInfo si{VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO};
         si.codeSize = sizeof Vulkan_clip_vert;
         si.pCode = Vulkan_clip_vert;
