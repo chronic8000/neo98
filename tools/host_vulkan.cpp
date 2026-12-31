@@ -117,6 +117,8 @@ class Vulkan final : public Gpu::Backend
     struct FrameSlot
     {
         VkCommandBuffer command = VK_NULL_HANDLE;
+        VkCommandBuffer uploading = VK_NULL_HANDLE;
+        bool upload_open = false;
         VkFence fence = VK_NULL_HANDLE;
         VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
         std::vector<Buffer> draws, uploads;
@@ -674,6 +676,8 @@ class Vulkan final : public Gpu::Backend
     {
         auto &s = slots[frame_slot];
         s.command = command;
+        s.uploading = uploading;
+        s.upload_open = upload_open;
         s.fence = fence;
         s.descriptor_pool = descriptor_pool;
         s.draws.swap(draws.blocks);
@@ -686,6 +690,8 @@ class Vulkan final : public Gpu::Backend
         frame_slot = index;
         auto &s = slots[frame_slot];
         command = s.command;
+        uploading = s.uploading;
+        upload_open = s.upload_open;
         fence = s.fence;
         descriptor_pool = s.descriptor_pool;
         draws.blocks.swap(s.draws);
@@ -2094,16 +2100,22 @@ class Vulkan final : public Gpu::Backend
         ci.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         ci.commandBufferCount = RingSize;
         VkCommandBuffer cmd_bufs[RingSize] = {};
-        if (!Good(vkAllocateCommandBuffers(device, &ci, cmd_bufs), "command buffer"))
+        VkCommandBuffer upload_bufs[RingSize] = {};
+        if (!Good(vkAllocateCommandBuffers(device, &ci, cmd_bufs), "command buffer") ||
+            !Good(vkAllocateCommandBuffers(device, &ci, upload_bufs), "upload command buffer"))
             return false;
         VkFenceCreateInfo fi{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
         for (unsigned i = 0; i < RingSize; ++i)
         {
             slots[i].command = cmd_bufs[i];
+            slots[i].uploading = upload_bufs[i];
+            slots[i].upload_open = false;
             if (!Good(vkCreateFence(device, &fi, nullptr, &slots[i].fence), "fence"))
                 return false;
         }
         command = slots[0].command;
+        uploading = slots[0].uploading;
+        upload_open = false;
         fence = slots[0].fence;
         std::vector<unsigned char> cached_pipeline_data;
         if (cache_enabled && !cache_dir.empty() && ReadBinaryFile(PipelineCachePath(), cached_pipeline_data))
