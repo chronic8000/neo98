@@ -286,9 +286,9 @@ def prepare_source():
     for name, pin in pins.items():
         unpack(download(name, pin), SOURCE / pin['path'])
     for patch in sorted(PATCHES.glob('*.patch')):
-        if sys.platform != 'darwin' and patch.name.startswith('0001-'):
+        if sys.platform == 'win32' and patch.name in ('0001-darwin-host.patch', '0019-linux-host.patch'):
             continue
-        if sys.platform == 'win32' and patch.name == '0019-linux-host.patch':
+        if sys.platform != 'win32' and '-windows-' in patch.name:
             continue
         patch_exe = shutil.which('patch') or (r'C:\msys64\usr\bin\patch.exe' if sys.platform == 'win32' else 'patch')
         applied = subprocess.run([patch_exe, '-p1', '--forward', '--silent', '-i', str(patch)], cwd=SOURCE)
