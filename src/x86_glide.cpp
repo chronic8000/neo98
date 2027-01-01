@@ -452,22 +452,22 @@ unsigned Application::Glide3Api(unsigned ordinal, const unsigned *a)
         auto put1 = [&](unsigned v) { Write32(params, v); return 4u; };
         switch (pname)
         {
-        case 0x03: return put1(16);                      // GR_BITS_DEPTH
-        case 0x0d: return put1(64);                      // GR_FOG_TABLE_ENTRIES
-        case 0x0e: return put1(256);                     // GR_GAMMA_TABLE_ENTRIES
-        case 0x11: return put1(1024);                    // GR_GLIDE_STATE_SIZE
-        case 0x12: return put1(64);                      // GR_GLIDE_VERTEXLAYOUT_SIZE
-        case 0x16: return put1(8);                       // GR_MAX_TEXTURE_ASPECT_RATIO
-        case 0x17: return put1(256);                     // GR_MAX_TEXTURE_SIZE
-        case 0x1e: return put1(Glide::Card::FrameBufferMegabytes << 20); // GR_MEMORY_FB
-        case 0x20: return put1(Glide::Card::TmuBytes);   // GR_MEMORY_TMU
-        case 0x22: return put1(2);                       // GR_NUM_FB
-        case 0x23: return put1(1);                       // GR_NUM_BOARDS
-        case 0x24: return put1(Glide::Card::Tmus);       // GR_NUM_TMU
-        case 0x25: return put1(0);                       // GR_PENDING_BUFFERSWAPS
-        case 0x26: return put1(Glide::Card::FbiRevision);// GR_REVISION_FB
-        case 0x27: return put1(Glide::Card::TmuRevision);// GR_REVISION_TMU
-        case 0x29: return put1(8);                       // GR_TEXTURE_ALIGN
+        case 0x01: return put1(16);                      // GR_BITS_DEPTH
+        case 0x04: return put1(64);                      // GR_FOG_TABLE_ENTRIES
+        case 0x05: return put1(256);                     // GR_GAMMA_TABLE_ENTRIES
+        case 0x06: return put1(1024);                    // GR_GLIDE_STATE_SIZE
+        case 0x07: return put1(64);                      // GR_GLIDE_VERTEXLAYOUT_SIZE
+        case 0x0a: return put1(256);                     // GR_MAX_TEXTURE_SIZE
+        case 0x0b: return put1(8);                       // GR_MAX_TEXTURE_ASPECT_RATIO
+        case 0x0c: return put1(Glide::Card::FrameBufferMegabytes << 20); // GR_MEMORY_FB
+        case 0x0d: return put1(Glide::Card::TmuBytes);   // GR_MEMORY_TMU
+        case 0x0f: return put1(1);                       // GR_NUM_BOARDS
+        case 0x11: return put1(2);                       // GR_NUM_FB
+        case 0x13: return put1(Glide::Card::Tmus);       // GR_NUM_TMU
+        case 0x14: return put1(0);                       // GR_PENDING_BUFFERSWAPS
+        case 0x15: return put1(Glide::Card::FbiRevision);// GR_REVISION_FB
+        case 0x16: return put1(Glide::Card::TmuRevision);// GR_REVISION_TMU
+        case 0x24: return put1(8);                       // GR_TEXTURE_ALIGN
         default: return 0;
         }
     }
