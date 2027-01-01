@@ -36,11 +36,7 @@ def resolve(target='auto', gpu='auto', *, cli=False):
         raise RuntimeError('This is a 32-bit system. On a Raspberry Pi install the 64-bit Raspberry Pi OS '
                            '(docs/RASPBERRY-PI.md)')
     if local is None:
-<<<<<<< HEAD
-        raise RuntimeError('The host requires macOS, Linux x86_64 or Linux ARM64')
-=======
-        raise RuntimeError('The host requires macOS ARM64, Linux x86_64, Linux ARM64, Windows ARM64 or Windows x64')
->>>>>>> 9a85fba (Windows 11 ARM64 & x64 host port (without Vulkan, Glide 3, 3D Tools, or Pi 5 tuning))
+        raise RuntimeError('The host requires macOS, Linux x86_64, Linux ARM64, Windows ARM64 or Windows x64')
     if target != 'auto' and target != local:
         raise RuntimeError(f'--target {target} cannot build on {sys.platform} {machine}; cross compilation is unavailable')
     if cli:
