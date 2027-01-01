@@ -2733,6 +2733,23 @@ class Vulkan final : public Gpu::Backend, private Batch
     {
         if (!desktop || failed || !bits || src_w <= 0 || src_h <= 0 || out_w <= 0 || out_h <= 0)
             return false;
+        const auto saved_target = target, saved_depth = depth;
+        const bool resume = active, saved_has_depth = has_depth;
+        Gpu::Surface saved_bound[8];
+        bool saved_textured[8];
+        if (resume)
+        {
+            memcpy(saved_bound, bound, sizeof bound);
+            memcpy(saved_textured, textured, sizeof textured);
+        }
+        auto restore = [&]() {
+            if (resume && !failed)
+            {
+                Begin(saved_target, saved_has_depth ? &saved_depth : nullptr);
+                memcpy(bound, saved_bound, sizeof bound);
+                memcpy(textured, saved_textured, sizeof textured);
+            }
+        };
         if (recording)
         {
             recording = active = false;
@@ -2767,9 +2784,10 @@ class Vulkan final : public Gpu::Backend, private Batch
                 snprintf(msg, sizeof msg, "PresentPixels Acquire(%dx%d) failed", out_w, out_h);
                 LogLine(msg);
             }
+            restore();
             return false;
         }
-        if (!StartCommand()) return false;
+        if (!StartCommand()) { restore(); return false; }
         Barrier(cpu_image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
         VkBufferImageCopy copy = {};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
@@ -2779,7 +2797,9 @@ class Vulkan final : public Gpu::Backend, private Batch
                 VK_IMAGE_ASPECT_COLOR_BIT);
         unsigned maximum[8] = {255, 255, 255, 0, unsigned(src_w), unsigned(src_h), 0, 0};
         desktop->Record(command, cpu_image.view, src_w, src_h, maximum);
-        return FinishCommand(desktop->Available(), desktop->Finished()) && desktop->Present();
+        const bool ok = FinishCommand(desktop->Available(), desktop->Finished()) && desktop->Present();
+        restore();
+        return ok;
     }
     // The screen another picture stands for (ShowAs).
     struct Stand

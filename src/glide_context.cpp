@@ -514,7 +514,11 @@ void Context::Prepare()
 {
     for (unsigned t = 0; t < 2; ++t)
     {
+        const unsigned long long was = batch;
         bound[t] = Resolve(t);
+        if (batch != was)
+            for (unsigned p = 0; p < t; ++p)
+                gpu.SetTexture(p, bound[p]);
         gpu.SetTexture(t, bound[t]);
         state.tmu[t].textured = bound[t] != nullptr;
         if (bound[t])
@@ -599,11 +603,14 @@ const Gpu::Surface *Context::Resolve(unsigned tmu)
     {
         if (table) t.table.assign(table, table + table_words);
         // A texture the open batch sampled already gets a new handle, so
-        // the draws before keep what they saw.
+        // the draws before keep what they saw. Forget ends the backend batch,
+        // so close and reopen it cleanly here.
         if (!t.texels.empty() && t.batch == batch && batch_open)
         {
+            EndBatch();
             gpu.Forget(owner, t.surface.handle);
             t.surface.handle = 0;
+            EnsureBatch();
         }
         Decode(tmu, key, t);
         ++counted.decodes;
