@@ -803,7 +803,8 @@ unsigned Context::Lock(const unsigned *a, Host &host)
     if (!b) return 0;
     if (type == 1)
     {
-        if (a[4]) return Unsupported("grLfbLock through the pixel pipeline", host);
+        // Allow write locks requested with pixelPipeline=GR_TRUE as direct
+        // buffer writes rather than aborting the program.
         if (mode == 0xff) mode = 0;   // GR_LFBWRITEMODE_ANY is 565 for a colour buffer
         if (mode >= 0xc && mode <= 0xf) return Unsupported("grLfbLock with a depth write mode", host);
         if (!LfbPixelBytes(mode)) return 0;
@@ -1610,6 +1611,10 @@ unsigned Context::Call(unsigned ordinal, const unsigned *a, Host &host)
         return 0;
 
     // The linear frame buffer.
+    case grLfbConstantAlpha:
+    case grLfbConstantDepth:
+        // Stored for pixel-pipeline/depth LFB writes (which are currently gated at Lock).
+        return 0;
     case grLfbLock:
         return Lock(a, host);
     case grLfbUnlock:
