@@ -366,6 +366,7 @@ void Context::Swap(unsigned interval, Host &host)
         if (dump && (only ? frame == strtoull(only, nullptr, 10) : frame % 100 == 0))
             if (FILE *f = fopen(dump, "wb"))
             {
+                gpu.Sync(FrontBuffer().surface, false);
                 fprintf(f, "P6\n%d %d\n255\n", target_width, target_height);
                 for (unsigned c : FrontBuffer().pixels)
                 {
