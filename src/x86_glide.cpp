@@ -328,19 +328,13 @@ void Application::ApplyGlideRegistrySettings()
         return GlideRegistryString(name, buf, sizeof buf) ? atoi(buf) : fallback;
     };
     const int aniso = read_int("NEO98_ANISOTROPY", 0);
-    const int lod = read_int("NEO98_LOD_BIAS", 0);
     const int prof = read_int("NEO98_D3D_PROFILE", 0);
     const int osd = read_int("NEO98_FPS_OSD", 0);
     const int vsync = read_int("NEO98_VSYNC", 1);
-    const int gam = read_int("NEO98_GAMMA", 100);
-    const int bri = read_int("NEO98_BRIGHTNESS", 0);
-    const int con = read_int("NEO98_CONTRAST", 100);
     glide->vsync_enabled = vsync != 0;
-    gpu_backend->SetSamplerOverrides(unsigned(aniso < 0 ? 0 : aniso), float(lod) / 10.0f);
-    gpu_backend->SetShaderProfile(prof > 0);
-    gpu_backend->SetFpsOsd(osd > 0);
-    gpu_backend->SetColorAdjustment(float(gam > 0 ? gam : 100) / 100.0f, float(bri) / 100.0f,
-                                    float(con > 0 ? con : 100) / 100.0f);
+    Gpu::preferences.anisotropy = unsigned(aniso < 0 ? 0 : aniso);
+    Gpu::preferences.fixed_function = prof > 0;
+    Gpu::preferences.frame_rate = osd > 0;
 }
 
 bool Application::VsyncEnabled()
@@ -452,22 +446,22 @@ unsigned Application::Glide3Api(unsigned ordinal, const unsigned *a)
         auto put1 = [&](unsigned v) { Write32(params, v); return 4u; };
         switch (pname)
         {
-        case 0x03: return put1(16);                      // GR_BITS_DEPTH
-        case 0x0d: return put1(64);                      // GR_FOG_TABLE_ENTRIES
-        case 0x0e: return put1(256);                     // GR_GAMMA_TABLE_ENTRIES
-        case 0x11: return put1(1024);                    // GR_GLIDE_STATE_SIZE
-        case 0x12: return put1(64);                      // GR_GLIDE_VERTEXLAYOUT_SIZE
-        case 0x16: return put1(8);                       // GR_MAX_TEXTURE_ASPECT_RATIO
-        case 0x17: return put1(256);                     // GR_MAX_TEXTURE_SIZE
-        case 0x1e: return put1(Glide::Card::FrameBufferMegabytes << 20); // GR_MEMORY_FB
-        case 0x20: return put1(Glide::Card::TmuBytes);   // GR_MEMORY_TMU
-        case 0x22: return put1(2);                       // GR_NUM_FB
-        case 0x23: return put1(1);                       // GR_NUM_BOARDS
-        case 0x24: return put1(Glide::Card::Tmus);       // GR_NUM_TMU
-        case 0x25: return put1(0);                       // GR_PENDING_BUFFERSWAPS
-        case 0x26: return put1(Glide::Card::FbiRevision);// GR_REVISION_FB
-        case 0x27: return put1(Glide::Card::TmuRevision);// GR_REVISION_TMU
-        case 0x29: return put1(8);                       // GR_TEXTURE_ALIGN
+        case 0x01: return put1(16);                      // GR_BITS_DEPTH
+        case 0x04: return put1(64);                      // GR_FOG_TABLE_ENTRIES
+        case 0x05: return put1(256);                     // GR_GAMMA_TABLE_ENTRIES
+        case 0x06: return put1(1024);                    // GR_GLIDE_STATE_SIZE
+        case 0x07: return put1(64);                      // GR_GLIDE_VERTEXLAYOUT_SIZE
+        case 0x0a: return put1(256);                     // GR_MAX_TEXTURE_SIZE
+        case 0x0b: return put1(8);                       // GR_MAX_TEXTURE_ASPECT_RATIO
+        case 0x0c: return put1(Glide::Card::FrameBufferMegabytes << 20); // GR_MEMORY_FB
+        case 0x0d: return put1(Glide::Card::TmuBytes);   // GR_MEMORY_TMU
+        case 0x0f: return put1(1);                       // GR_NUM_BOARDS
+        case 0x11: return put1(2);                       // GR_NUM_FB
+        case 0x13: return put1(Glide::Card::Tmus);       // GR_NUM_TMU
+        case 0x14: return put1(0);                       // GR_PENDING_BUFFERSWAPS
+        case 0x15: return put1(Glide::Card::FbiRevision);// GR_REVISION_FB
+        case 0x16: return put1(Glide::Card::TmuRevision);// GR_REVISION_TMU
+        case 0x24: return put1(8);                       // GR_TEXTURE_ALIGN
         default: return 0;
         }
     }
