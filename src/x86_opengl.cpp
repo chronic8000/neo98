@@ -137,6 +137,10 @@ struct Application::OpenGLState
     std::map<unsigned, unsigned> window_formats;   // hwnd -> pixel format
     unsigned callbacks = 0;
     const unsigned char *scanout = nullptr;
+    // The screen of 16 bits a full-screen picture stands for (Gpu::Backend::
+    // ShowAs). Its bytes follow when somebody wants them.
+    std::vector<unsigned short> screen;
+    OpenGL::Picture shown;
     struct Batch { unsigned queue = 0, table = 0, code = 0; };
     std::map<unsigned, Batch> batches;
     unsigned batch_common = 0;
@@ -146,7 +150,7 @@ struct Application::OpenGLState
 // (src/x86_state_machine.cpp).
 void Application::OpenGLRelease()
 {
-    if (opengl && opengl->scanout && User::ScanoutBits() == opengl->scanout) User::SettleScanout();
+    OpenGLSettle();
     delete opengl;
     opengl = nullptr;
 }
@@ -335,6 +339,8 @@ void Application::OpenGLStateSync()
     for (const auto &batch : opengl->batches) guest.Drain(batch.first);
     for (auto &context : opengl->contexts)
         if (context) context->StateSync();
+    if (opengl->scanout && opengl->scanout == reinterpret_cast<const unsigned char *>(opengl->screen.data()))
+        OpenGLReadScreen();
 }
 // A state of 0.2.45 or older has the buffers in the context and counts the
 // handles in each of them.
@@ -372,6 +378,27 @@ static void ClientSize(unsigned hwnd, int &width, int &height)
     }
 }
 
+// The bytes of a screen of 16 bits that shows a picture of the GPU.
+void Application::OpenGLReadScreen()
+{
+    if (!opengl || opengl->screen.empty() || !opengl->shown.bits) return;
+    const auto &picture = opengl->shown;
+    Gpu::Surface source;
+    source.bits = const_cast<unsigned char *>(picture.bits);
+    gpu_backend->Sync(source, false);
+    Gdi::NarrowPicture({const_cast<unsigned char *>(picture.bits), picture.width, picture.height, picture.pitch, 32}, picture.dither,
+                       {reinterpret_cast<unsigned char *>(opengl->screen.data()), picture.width, picture.height, picture.width * 2, 16});
+}
+
+// The screen of Windows takes the picture the GPU showed in its place.
+void Application::OpenGLSettle()
+{
+    if (!opengl || !opengl->scanout) return;
+    if (User::ScanoutBits() == opengl->scanout) User::SettleScanout();
+    gpu_backend->ShowAs(opengl->scanout, nullptr, 1, nullptr, nullptr);
+    opengl->scanout = nullptr;
+}
+
 // Shows a picture of a context in its window: into the window's surface as a
 // display driver's blit would put it, then the window has drawn.
 void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
@@ -396,8 +423,9 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
         log(text);
     }
     if (!dc) return;
-    // A fully visible window covering the current 32-bit screen can publish
-    // its resident image through the same presenter as DirectDraw flips.
+    // A fully visible window covering the current screen can publish its
+    // resident image through the same presenter as DirectDraw flips. On a
+    // screen of 16 bits the image stands for bytes of that format.
     int screen_width = 0, screen_height = 0, screen_depth = 0;
     User::ScreenMode(screen_width, screen_height, screen_depth);
     Gdi::RECT client{}, clip{};
@@ -409,22 +437,35 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
         clip.right == picture.width && clip.bottom == picture.height;
     if (fullscreen)
     {
-        User::SetScanout(picture.bits, picture.pitch);
-        if (User::DeferScreenRead())
+        const unsigned char *screen = picture.bits;
+        bool shown = true;
+        if (screen_depth == 16)
         {
-            opengl->scanout = picture.bits;
+            const size_t pixels = size_t(picture.width) * size_t(picture.height);
+            if (opengl->screen.size() != pixels)
+            {
+                OpenGLSettle();
+                opengl->screen.assign(pixels, 0);
+            }
+            screen = reinterpret_cast<const unsigned char *>(opengl->screen.data());
+            opengl->shown = picture;
+            Gpu::Surface front;
+            front.bits = const_cast<unsigned char *>(picture.bits);
+            shown = gpu_backend->ShowAs(screen, &front, 1, [](void *context) { static_cast<Application *>(context)->OpenGLReadScreen(); }, this);
+        }
+        if (shown) User::SetWindowScanout(screen, screen_depth == 16 ? picture.width * 2 : picture.pitch);
+        if (shown && User::DeferScreenRead())
+        {
+            opengl->scanout = screen;
             CountHalPresent();
             User::ScreenChanged();
             User::ReleaseDC(hwnd, dc);
             return;
         }
-        User::ResetScanout();
+        if (shown) User::ResetScanout();
+        if (screen_depth == 16) gpu_backend->ShowAs(screen, nullptr, 1, nullptr, nullptr);
     }
-    if (opengl->scanout)
-    {
-        if (User::ScanoutBits() == opengl->scanout) User::SettleScanout();
-        opengl->scanout = nullptr;
-    }
+    OpenGLSettle();
     Gpu::Surface source;
     source.bits = const_cast<unsigned char *>(picture.bits);
     gpu_backend->Sync(source, false);
@@ -535,11 +576,7 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
     {
         const unsigned dhglrc = a[0];
         if (!OpenGLContext(dhglrc)) return 0;
-        if (st.scanout)
-        {
-            if (User::ScanoutBits() == st.scanout) User::SettleScanout();
-            st.scanout = nullptr;
-        }
+        OpenGLSettle();
         for (auto it = st.current.begin(); it != st.current.end();)
             if (it->second == dhglrc) it = st.current.erase(it);
             else ++it;
@@ -566,11 +603,7 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
         }
         int width = 1, height = 1;
         ClientSize(st.context_windows[a[1] - 1], width, height);
-        if (st.scanout)
-        {
-            if (User::ScanoutBits() == st.scanout) User::SettleScanout();
-            st.scanout = nullptr;
-        }
+        OpenGLSettle();
         if (beside || shared) context->JoinWindow(beside);
         context->Drawable(width, height);
         st.current[thread] = a[1];
@@ -623,11 +656,7 @@ unsigned Application::OpenGLApi(unsigned entry, const unsigned *a)
         // The window may have changed its size; the next frame follows it.
         int width = 1, height = 1;
         ClientSize(hwnd, width, height);
-        if (st.scanout && (width != picture.width || height != picture.height))
-        {
-            if (User::ScanoutBits() == st.scanout) User::SettleScanout();
-            st.scanout = nullptr;
-        }
+        if (width != picture.width || height != picture.height) OpenGLSettle();
         context->Drawable(width, height);
         return 1;
     }
@@ -752,6 +781,8 @@ unsigned Application::OpenGLEscape(unsigned, unsigned, unsigned, unsigned) { ret
 unsigned Application::OpenGLApi(unsigned, const unsigned *) { return 0; }
 OpenGL::Context *Application::OpenGLContext(unsigned) { return nullptr; }
 void Application::OpenGLPresent(unsigned, const OpenGL::Picture &) {}
+void Application::OpenGLReadScreen() {}
+void Application::OpenGLSettle() {}
 void Application::OpenGLRelease() { delete opengl; opengl = nullptr; }
 void Application::OpenGLStateSync() {}
 void Application::OpenGLStateLoaded() {}

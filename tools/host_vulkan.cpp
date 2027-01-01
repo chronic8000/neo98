@@ -107,7 +107,7 @@ struct Batch
     VkFence fence = VK_NULL_HANDLE;
     VkDescriptorPool descriptor_pool = VK_NULL_HANDLE;
     std::unordered_map<std::string, VkDescriptorSet> descriptor_sets;
-    std::string descriptor_key;
+    std::string descriptor_key;   // of the last draw; keeps its memory
     // One for each buffer that holds a Transform, and the last one written.
     std::map<VkBuffer, VkDescriptorSet> transform_sets;
     Slice transform_at;
@@ -2639,17 +2639,24 @@ class Vulkan final : public Gpu::Backend, private Batch
         vkCmdCopyImageToBuffer(command, color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, pixels.buffer, 1, &copy);
         HostReadBarrier();
     }
-    void Submit(bool readback = false)
+    // The picture of the commands being recorded is finished; more commands may
+    // follow before FinishCommand. False: nothing is being recorded.
+    bool CloseBatch()
     {
-        if (!recording)
-            return;
+        if (!recording) return false;
         recording = active = false;
         vkCmdEndRenderPass(command);
         Barrier(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
                 VK_IMAGE_ASPECT_COLOR_BIT);
-        staging_current = readback;
-        if (readback) CopyColorToHost();
+        staging_current = false;
         MarkRendered();
+        return true;
+    }
+    void Submit(bool readback = false)
+    {
+        if (!CloseBatch()) return;
+        if (readback) CopyColorToHost();
+        staging_current = readback;
         FinishCommand();
     }
     void MarkRendered()
@@ -2864,15 +2871,7 @@ class Vulkan final : public Gpu::Backend, private Batch
     {
         const float gamma = screen_gamma * (bits && bits == stand.screen ? stand.gamma : 1);
         bits = Shown(bits);
-        if (append)
-        {
-            recording = active = false;
-            vkCmdEndRenderPass(command);
-            Barrier(color, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL,
-                    VK_IMAGE_ASPECT_COLOR_BIT);
-            staging_current = false;
-            MarkRendered();
-        }
+        if (append) CloseBatch();
         else if (!StartCommand()) return false;
         const bool cached = bits == spare.surface.bits;
         const auto &s = cached ? spare.surface : target;
@@ -2964,6 +2963,45 @@ class Vulkan final : public Gpu::Backend, private Batch
             for (auto &t : textures)
                 if (t->surface.bits == surface.bits)
                     t->current = false;
+    }
+    // The copy becomes the other picture of the pair (SwapColor), as the next
+    // one of a flip chain would.
+    bool CopyColor(const Gpu::Surface &from, const Gpu::Surface &to) override
+    {
+        if (failed || !from.bits || !to.bits || from.bits == to.bits || from.bits != target.bits ||
+            from.owner != target.owner || from.handle != target.handle || color_invalid || !color_initialized ||
+            from.bit_count != 32 || to.bit_count != 32 || to.width != width || to.height != height ||
+            to.r_mask != from.r_mask || to.g_mask != from.g_mask || to.b_mask != from.b_mask || to.a_mask != from.a_mask)
+            return false;
+        if (spare.surface.bits != to.bits || spare.surface.owner != to.owner || spare.surface.handle != to.handle || !spare.image.image)
+        {
+            Submit();
+            if (!Wait()) return false;
+            SwapColor();
+            DownloadColor();
+            SwapColor();
+            DropSpare();
+            SwapColor();
+            const bool made = MakeColor(width, height);
+            SwapColor();
+            if (!made) return false;
+        }
+        if (!CloseBatch() && !StartCommand()) return false;
+        Barrier(spare.image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        VkImageCopy copy = {};
+        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.extent = {unsigned(width), unsigned(height), 1};
+        vkCmdCopyImage(command, color.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, spare.image.image,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        Barrier(spare.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
+        spare.surface = to;
+        spare.invalid = spare.staging_current = false;
+        spare.initialized = spare.dirty = true;
+        spare.dither = dither;
+        spare.serial = ++serials;
+        for (auto &t : textures)
+            if (t->surface.bits == to.bits) t->current = false;
+        return FinishCommand();
     }
     void CpuAccess(const unsigned char *bits, bool write) override
     {

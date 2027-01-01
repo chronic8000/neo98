@@ -974,6 +974,11 @@ bool ScanoutScreen();      // Scan out the application or exclusive-mode surface
 // With flips_only nothing but the driver writes them, and it calls
 // ScreenChanged for every new picture (Glide): ScanoutScreen has nothing to do.
 void SetScanout(const unsigned char *bits, int stride, bool flips_only = false);
+// The same for the picture of a window that covers the whole screen. To
+// Windows it is in the screen: the first drawing call or read of the screen
+// puts it there and ends the scanout (ScreenAccessed).
+void SetWindowScanout(const unsigned char *bits, int stride);
+void ScreenAccessed(const unsigned char *bits);
 void ResetScanout();
 // Restore scanout to the screen surface, copying the last displayed pixels so
 // the image remains unchanged.

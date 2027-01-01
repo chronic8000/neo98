@@ -67,7 +67,7 @@ If this way of installing fails, Neo98 runs the whole Windows Setup of your CD i
 
 ### On an Intel Mac
 
-`Neo98-Intel.dmg` is new in version 0.2.46 and only for Macs with an Intel processor. On a Mac with an M1 or newer take `Neo98.dmg`: the Intel app would start there too, but it is much slower, and macOS 28 will no longer open it. It does the same as the app for Apple Silicon, with these differences:
+`Neo98-Intel.dmg` is only for Macs with an Intel processor. On a Mac with an M1 or newer take `Neo98.dmg`: the Intel app would start there too, but it is much slower, and macOS 28 will no longer open it. It does the same as the app for Apple Silicon, with these differences:
 
 - Windows programs run slower, because they need another engine (Unicorn) there. Everyday programs and older games are fine; demanding 3D games are not.
 - The installation of Windows can take 15 minutes instead of four.
@@ -120,7 +120,7 @@ Setup asks for the product key and installs Windows into `build\win98-c`. After 
 
 **Game machines.** When you open a game from Finder, Neo98 asks whether to run it normally or in a game machine. A game machine has its own window and keeps the game's files, settings and saves apart from your other programs. **Machine → Save state** (Shift-Command-S) freezes the game exactly where it is, and you can continue from there later.
 
-**Keyboard layout.** The keys type what they do on your own system. To add a language or choose another layout, open **Keyboard** in the Control Panel of Windows and use the **Language** page; left Alt and Shift then switch between them. If Windows was installed with Neo98 0.2.45 or older and your keyboard types the wrong characters, add its language there once. [docs/KEYBOARD-MAP.md](docs/KEYBOARD-MAP.md) has the details.
+**Keyboard layout.** The keys type what they do on your own system. To add a language or choose another layout, open **Keyboard** in the Control Panel of Windows and use the **Language** page; left Alt and Shift then switch between them. [docs/KEYBOARD-MAP.md](docs/KEYBOARD-MAP.md) has the details.
 
 **Keys your keyboard lacks.** **Machine → Send key** presses Ctrl+Break, Pause, Insert, Scroll Lock, F11 or F12 for you.
 
@@ -177,7 +177,7 @@ python3 neo98.py app
 
 This builds `build/Neo98.app`. The first build fetches and compiles a few dependencies, so give it some time. The app you build installs Windows with `cabextract` and `nasm`; `qemu`, `mtools` and `tesseract` are for the setup in a virtual machine.
 
-The steps are the same on an Intel Mac. Homebrew has no ready-made packages for Intel Macs any more and compiles them itself, which takes hours the first time. If you have Anaconda, take it out of the path before the build, because its linker cannot read the current macOS SDK:
+The steps are the same on an Intel Mac. If you have Anaconda, take it out of the path before the build, because its linker cannot read the current macOS SDK:
 
 ```sh
 export PATH=$(echo "$PATH" | tr ':' '\n' | grep -v anaconda | paste -sd: -)

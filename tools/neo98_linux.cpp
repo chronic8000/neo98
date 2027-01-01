@@ -1024,6 +1024,7 @@ int main(int argc, char **argv)
     auto next_handoff = start;
     bool auto_paused = false;
     bool desktop_active = true;
+    bool host_asked = false;
     auto lose_focus = [&] {
         User::TouchCancelAll(true);
         session.app->KeyboardModifiers(0);
@@ -1044,6 +1045,10 @@ int main(int argc, char **argv)
     int focus_script = -1;
     if (const char *video = SDL_GetCurrentVideoDriver(); video && !strcmp(video, "dummy")) focus_script = 1;
     LinuxHost::focus_input = [&](bool value) { focus_script = value ? 1 : 0; };
+    LinuxHost::activation_input = [&](bool value) {
+        if (value) X86::Application::HostActivation(true);
+        else lose_focus();
+    };
     LinuxHost::describe_menu = [&] {
         if (LinuxGtk::menu_bar) LinuxGtk::DescribeItems(LinuxGtk::menu_bar, "");
         else {
@@ -2229,6 +2234,19 @@ int main(int argc, char **argv)
             const bool hold = states.HoldUi() || (!states.NeedsRun() && (menu.paused || auto_paused || states.ListOpen()));
             pause_machine(hold, !hold && states.NeedsRun() ? "a state waits for the current call" : "the host");
         }
+        // A thread serves what the host asked for when it reads its messages
+        // next. An empty message wakes those that wait, as the nudge of the
+        // macOS host does; without it a window that has the focus again kept
+        // the caption of an inactive one until the next key or motion.
+        const bool asked = X86::Application::HostRequestPending();
+        if (asked && !host_asked)
+        {
+            unsigned windows[User::WindowCapacity], count = 0;
+            if (User::WindowSnapshot(0, windows, User::WindowCapacity, count))
+                for (unsigned i = 0; i < count; ++i)
+                    if (User::IsWindow(windows[i])) User::PostMessage(windows[i], 0, 0, 0);
+        }
+        host_asked = asked;
         const auto pump_begin = frame_stats ? std::chrono::steady_clock::now() : start;
         if (!states.HoldUi() && (states.NeedsRun() || (!menu.paused && !auto_paused && !states.ListOpen())))
             session.app->Pump(8);

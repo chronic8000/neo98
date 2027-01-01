@@ -36,6 +36,9 @@ inline std::function<void()> describe_menu;
 // focus=0 and focus=1: the window loses and gets the keyboard focus, as the
 // macOS host's script step has it.
 inline std::function<void(bool)> focus_input;
+// activation=0 and activation=1: another application of the host comes in front
+// of NEO98, and NEO98 is in front again (the macOS host has the same step).
+inline std::function<void(bool)> activation_input;
 // No step while a state is being taken or put in, or once the host is about
 // to start over: the next one meets the machine as it is afterwards.
 inline std::function<bool()> hold_steps;
@@ -291,6 +294,11 @@ class Script
                 key.key.keysym.sym = SDL_GetKeyFromScancode(SDL_Scancode(step.x));
                 SDL_PushEvent(&key);
                 Say("NEO98 HOST input sdlkey %d %s\n", step.x, step.y ? "down" : "up");
+            }
+            else if (step.action == "activation" && activation_input)
+            {
+                activation_input(step.x != 0);
+                Say("NEO98 HOST input activation=%d\n", step.x ? 1 : 0);
             }
             else if (step.action == "focus" && focus_input)
             {

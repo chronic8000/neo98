@@ -74,6 +74,7 @@ bool PublishedDirect(int width, int height, int depth)
 // but may have its own stride.
 const unsigned char *scanout_bits = nullptr;
 bool scanout_flips_only = false;
+bool scanout_in_screen = false;   // SetWindowScanout
 int scanout_stride = 0;
 void *host_scanout_context = nullptr;
 HostScanout host_scanout = nullptr;
@@ -766,12 +767,26 @@ void SetScanout(const unsigned char *bits, int stride, bool flips_only)
     if (!bits || stride <= 0) { ResetScanout(); return; }
     scanout_bits = bits;
     scanout_flips_only = flips_only;
+    scanout_in_screen = false;
     scanout_stride = stride;
+}
+void SetWindowScanout(const unsigned char *bits, int stride)
+{
+    SetScanout(bits, stride);
+    scanout_in_screen = scanout_bits != nullptr;
 }
 void ResetScanout()
 {
     scanout_bits = nullptr;
+    scanout_in_screen = false;
     scanout_stride = 0;
+}
+void ScreenAccessed(const unsigned char *bits)
+{
+    if (!scanout_in_screen || !bits || bits != screen_surface.bits) return;
+    // The copy is an access too.
+    scanout_in_screen = false;
+    SettleScanout();
 }
 const unsigned char *ScanoutBits() { return scanout_bits ? scanout_bits : screen_surface.bits; }
 const unsigned char *PresentationPixels()

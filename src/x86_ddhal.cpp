@@ -47,6 +47,7 @@ void Application::SetGpuBackend(Gpu::Backend *backend)
 {
     gpu_backend = backend;
     Gdi::SetSurfaceAccessSink(backend ? +[](const unsigned char *bits, bool write) {
+        User::ScreenAccessed(bits);
         if (gpu_backend) gpu_backend->CpuAccess(bits, write);
     } : nullptr);
     User::SetHostFullColor(backend ? +[](const unsigned char *bits, int width, int height, int stride,

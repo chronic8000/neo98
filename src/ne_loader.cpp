@@ -680,10 +680,10 @@ Application::Win16Module *Application::Win16Place(const char *path, unsigned cha
         delete[] bytes;
         return nullptr;
     }
-    // A self-loading module carries its own loader in segment one and expects
-    // the kernel to call it for every segment. That is a second loader with a
-    // different contract; this one refuses the module instead of pretending.
-    if (module.image.SelfLoading())
+    // A program that loads itself starts through its own loader
+    // (src/win16_self_load.cpp). A library of that kind is refused: its loader
+    // would have to run while the program that needs it is still being placed.
+    if (module.image.SelfLoading() && library)
     {
         error = Win98Ne::BadFormat;
         delete[] bytes;
@@ -699,7 +699,9 @@ Application::Win16Module *Application::Win16Place(const char *path, unsigned cha
     module.references = 1;
     if (slot == machine.module_count)
         ++machine.module_count;
-    if (!Win16ModuleDatabase(module) || !Win16LoadSegments(module, error))
+    if (!(module.image.SelfLoading() ? Win16SelfLoadDatabase(module) : Win16ModuleDatabase(module)) ||
+        !Win16LoadSegments(module, error) ||
+        (module.image.SelfLoading() && !Win16SelfLoadPrepare(module, error)))
     {
         error = error ? error : Win98Ne::BadFormat;
         // The slot stays taken (libraries it imported may lie behind it), but
@@ -892,7 +894,9 @@ bool Application::Win16LoadSegments(Win16Module &module, unsigned &error)
     module.memory = new unsigned[count + 1]();
     module.segments = count;
     const unsigned automatic = module.image.AutoDataSegment();
-    for (unsigned number = 1; number <= count; ++number)
+    // KERNEL places only the first segment of a program that loads itself.
+    const unsigned placed_segments = module.image.SelfLoading() && count ? 1 : count;
+    for (unsigned number = 1; number <= placed_segments; ++number)
     {
         Win98Ne::Segment segment;
         if (!module.image.SegmentAt(number, segment))
@@ -955,7 +959,7 @@ bool Application::Win16LoadSegments(Win16Module &module, unsigned &error)
         if (number == automatic)
             module.instance = module.selector[number];
     }
-    for (unsigned number = 1; number <= count; ++number)
+    for (unsigned number = 1; number <= placed_segments; ++number)
         if (!Win16Relocate(module, number, error))
         {
             if (log)
@@ -969,7 +973,7 @@ bool Application::Win16LoadSegments(Win16Module &module, unsigned &error)
         }
     // KRNL386 reports each loaded segment to the debugger hook (ptrace 50h),
     // which TOOLHELP turns into NFY_LOADSEG.
-    for (unsigned number = 1; number <= count; ++number)
+    for (unsigned number = 1; number <= placed_segments; ++number)
         if (module.selector[number])
             Win16ToolhelpLoadSegment(module, number);
     return state != Failed;
@@ -1468,6 +1472,36 @@ unsigned Application::Win16FindLibrary(const char *module_name, char (&full)[260
     }
     return result;
 }
+// A shipped 16-bit library by the name a program imports it with, loaded now
+// if it is not there yet.
+Application::Win16Module *Application::Win16Library(const char *module_name, unsigned &error)
+{
+    if (Win16Module *module = Win16Find(module_name))
+        return module;
+    char full[260];
+    unsigned char *bytes = nullptr;
+    unsigned length = 0;
+    const unsigned result = Win16FindLibrary(module_name, full, bytes, length);
+    if (!result)
+        return Win16Place(full, bytes, length, true, error);
+    error = result;
+    // KRNL386 shows nothing for a library it cannot find: its only
+    // "Windows cannot find" box (string 4) belongs to
+    // OpenFile with OF_PROMPT, and LoadModule never passes that flag.
+    // The start fails with the loader's error, 2, and the loader keeps
+    // the name, which KERNEL32 ordinal 91 (PK16FNF) hands to SHELL32.
+    // SHELL32 asks for it after CreateProcess failed with 2,
+    // 3, 123 or 161 on an NE file and says "Cannot find %1. Windows
+    // needs this file to run %2." (string 1941h).
+    snprintf(win16_not_found, sizeof win16_not_found, "%s.DLL", module_name);
+    if (log)
+    {
+        char text[320];
+        snprintf(text, sizeof text, "MISSING WIN16 MODULE %s", win16_not_found);
+        log(text);
+    }
+    return nullptr;
+}
 // One import of a 16-bit module. A module whose 16-bit side is ours answers
 // with a gate; anything else is a shipped 16-bit DLL and is loaded as the
 // original code it is.
@@ -1497,37 +1531,9 @@ unsigned Application::Win16Import(const char *module_name, const char *symbol, u
             error = 8;
         return pointer;
     }
-    Win16Module *module = Win16Find(module_name);
+    Win16Module *module = Win16Library(module_name, error);
     if (!module)
-    {
-        char full[260];
-        unsigned char *bytes = nullptr;
-        unsigned length = 0;
-        const unsigned result = Win16FindLibrary(module_name, full, bytes, length);
-        if (result)
-        {
-            error = result;
-            // KRNL386 shows nothing for a library it cannot find: its only
-            // "Windows cannot find" box (string 4) belongs to
-            // OpenFile with OF_PROMPT, and LoadModule never passes that flag.
-            // The start fails with the loader's error, 2, and the loader keeps
-            // the name, which KERNEL32 ordinal 91 (PK16FNF) hands to SHELL32.
-            // SHELL32 asks for it after CreateProcess failed with 2,
-            // 3, 123 or 161 on an NE file and says "Cannot find %1. Windows
-            // needs this file to run %2." (string 1941h).
-            snprintf(win16_not_found, sizeof win16_not_found, "%s.DLL", module_name);
-            if (log)
-            {
-                char text[320];
-                snprintf(text, sizeof text, "MISSING WIN16 MODULE %s", win16_not_found);
-                log(text);
-            }
-            return 0;
-        }
-        module = Win16Place(full, bytes, length, true, error);
-        if (!module)
-            return 0;
-    }
+        return 0;
     unsigned number = ordinal;
     if (!number && *symbol)
         number = Win16Ordinal(*module, symbol);
@@ -2043,6 +2049,19 @@ void Application::Win16RememberStart(unsigned answer)
     machine.started[machine.started_next++ % 8] = {answer & 0xffff, last_child_process};
 }
 
+// The registers of a new task at its entry point, but for the code and the
+// stack, which the way into it brings along.
+void Application::Win16EntryRegisters(const Win16Module &module)
+{
+    Register(Reg::Ds, module.instance ? module.instance : win16.state->prefix);
+    Register(Reg::Es, win16.state->prefix);
+    Register(Reg::Eax, 0);
+    Register(Reg::Ebx, module.image.StackSize());
+    Register(Reg::Ecx, module.image.HeapSize());
+    Register(Reg::Esi, 0);
+    Register(Reg::Edi, module.instance);
+    Register(Reg::Ebp, 0);
+}
 bool Application::Win16Task(Win16Module &module, const char *command)
 {
     auto &machine = *win16.state;
@@ -2087,6 +2106,8 @@ bool Application::Win16Task(Win16Module &module, const char *command)
     Win16Word(task_block + Win98NeTask::TaskModule, module.handle);
     Win16Word(task_block + Win98NeTask::TaskPdb, machine.prefix);
     Win16Word(task_block + Win98NeTask::TaskSignature, Win98NeTask::TaskSignatureValue);
+    if (module.image.SelfLoading())
+        return Win16SelfLoadTask();
     // The stack. SS is the automatic data segment when the header says so,
     // and a stack pointer of zero means the top of that segment.
     const unsigned stack_segment = module.image.StackSegment();
@@ -2134,14 +2155,7 @@ bool Application::Win16Task(Win16Module &module, const char *command)
     // processor leaves level zero is a far return that names the new stack.
     // The three words of the entry contract are already in place when it
     // runs; the far return itself is four dwords on a flat scratch stack.
-    Register(Reg::Ds, module.instance ? module.instance : machine.prefix);
-    Register(Reg::Es, machine.prefix);
-    Register(Reg::Eax, 0);
-    Register(Reg::Ebx, module.image.StackSize());
-    Register(Reg::Ecx, module.image.HeapSize());
-    Register(Reg::Esi, 0);
-    Register(Reg::Edi, module.instance);
-    Register(Reg::Ebp, 0);
+    Win16EntryRegisters(module);
     if (!Win16EnterRingThree(module.selector[entry_segment], module.image.EntryOffset(), stack_selector,
                              stack_pointer & 0xfffe))
         return false;
@@ -2578,6 +2592,8 @@ bool Application::Win16Call(Import &item, const Win16Frame &frame, unsigned &res
     }
     if (Same(item.dll, "KERNEL"))
         return Win16KernelCall(ordinal, frame, result, words);
+    if (Same(item.dll, "NEO98NE"))
+        return Win16SelfLoadCall(ordinal, frame, result, words);
     if (Same(item.dll, "NEO98INT") && ordinal >= 0x100 && ordinal < 0x200)
         return Win16InterruptGate(ordinal - 0x100, result, words);
     if (Same(item.dll, "USER"))
@@ -3715,12 +3731,13 @@ bool Application::Win16KernelCall(unsigned ordinal, const Win16Frame &frame, uns
             }
         return true;
     }
-    case 21:  // GlobalHandle(selector): DX:AX is handle:selector.
+    case 21:  // GlobalHandle(selector): the handle in AX, the selector in DX.
+              // GlobalPtrHandle of windowsx.h takes the low word.
     case 159: // GlobalHandleNoRIP : the same without the debug RIP.
     {
         words = 1;
         auto *block = Win16GlobalBlock(frame.Word(0));
-        result = block ? block->handle << 16 | block->selector : 0;
+        result = block ? block->selector << 16 | block->handle : 0;
         return true;
     }
     case 22: // GlobalFlags(handle): lock count in the low byte, the flag byte
@@ -4536,6 +4553,18 @@ bool Application::Win16KernelCall(unsigned ordinal, const Win16Frame &frame, uns
         const unsigned alias = Win16Segment(entry ? entry->base : 0, entry ? entry->limit : 65535,
                                             ordinal == 171 || (ordinal == 175 && entry && entry->code), false);
         result = alias ? (frame.Word(0) << 16 | alias) : 0;
+        return true;
+    }
+    case 110: // PatchCodeHandle(handle): the prologs of the exported functions
+              // of a segment a program's own loader has placed. KRNL386 takes
+              // "mov ax, ds" out of them, so that AX of MakeProcInstance
+              // counts; a program has one data segment here, and DS and AX
+              // name the same (Win16PatchEntries). The handle comes back in
+              // AX and the selector in DX.
+    {
+        words = 1;
+        const auto *block = Win16GlobalBlock(frame.Word(0));
+        result = block ? block->selector << 16 | frame.Word(0) : 0;
         return true;
     }
     case 176: // FreeSelector(selector)

@@ -1861,6 +1861,8 @@ private:
     unsigned OpenGLApi(unsigned entry, const unsigned *args);
     OpenGL::Context *OpenGLContext(unsigned dhglrc);
     void OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture);
+    void OpenGLReadScreen();
+    void OpenGLSettle();
     void OpenGLRelease();
     void OpenGLStateSync();   // before a saved state: src/x86_opengl.cpp
     void OpenGLStateLoaded(); // and after one was loaded
@@ -2382,7 +2384,16 @@ private:
                               unsigned &length);
     Win16Module *Win16Place(const char *path, unsigned char *bytes, unsigned length, bool library,
                             unsigned &error);
+    Win16Module *Win16Library(const char *module, unsigned &error);
     bool Win16ModuleDatabase(Win16Module &);
+    // Programs that load themselves; src/win16_self_load.cpp.
+    bool Win16SelfLoadDatabase(Win16Module &);
+    bool Win16SelfLoadPrepare(Win16Module &, unsigned &error);
+    bool Win16SelfLoadTask();
+    bool Win16SelfLoadStart();
+    unsigned Win16SelfLoadEntry(unsigned handle, unsigned ordinal);
+    bool Win16SelfLoadCall(unsigned ordinal, const Win16Frame &, unsigned &result, unsigned &words);
+    void Win16EntryRegisters(const Win16Module &);
     bool Win16LoadSegments(Win16Module &, unsigned &error);
     void Win16PatchEntries(Win16Module &);
     bool Win16Relocate(Win16Module &, unsigned number, unsigned &error);

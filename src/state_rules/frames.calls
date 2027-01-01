@@ -305,6 +305,7 @@ resumable  X86::Application::ResumeWin16HostedLoad sites=1  # finishes module/er
 resumable  X86::Application::Win16HostedLoad sites=3  # a fresh LoadLibrary16 gate owns loader work before and after the NE initializer
 resumable  X86::Application::ResumeWin16FileWork sites=2  # exact typed file operation resumes its child and final cleanup
 transient  X86::Application::Win16OpenDialog::Hook sites=5  # file hook returns to the enclosing recorded controller phase
+transient  X86::Application::Win16SelfLoadStart::lambda::call sites=2  # a program's own loader, before its first instruction
 resumable  X86::Application::Win16OpenDialog::Begin sites=10  # typed primary file operation clears incoming promises and registers its exact owner
 resumable  X86::Application::Win16OpenDialog::ContinueAccept sites=1  # saved path and question result resume only the remaining validation/output
 resumable  X86::Application::Win16OpenDialog::ContinueMessage sites=2  # registered init or message hook retains native dispatch, including double-click Accept
