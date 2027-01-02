@@ -1558,6 +1558,13 @@ int main(int argc, char **argv)
             last_calls = calls;
             last_call_time = now;
         }
+        static unsigned hang_last_presents = 0;
+        const unsigned cur_hang_presents = X86::Application::SessionPresents();
+        if (cur_hang_presents != hang_last_presents)
+        {
+            hang_last_presents = cur_hang_presents;
+            last_call_time = now;
+        }
         else if (vulkan_desktop && User::ScanoutBits() && !paused)
         {
             // Active 3D frames render through Vulkan even between guest API ticks; avoid false "(not responding)".
@@ -1610,7 +1617,14 @@ int main(int argc, char **argv)
             SDL_SetWindowTitle(window, "Neo98 Windows ARM64");
             fps_title_active = false;
         }
-        SDL_Delay(paused ? 10 : 1);
+        static const bool env_uncapped = []() {
+            const char *v = getenv("NEO98_VSYNC");
+            return (v && atoi(v) == 0) || getenv("NEO98_UNCAPPED") != nullptr;
+        }();
+        if (paused)
+            SDL_Delay(10);
+        else if (!env_uncapped)
+            SDL_Delay(1);
     }
 
     if (X86::Application::DosModeBoot() && !reboot &&
