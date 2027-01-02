@@ -50,8 +50,8 @@ def install(layout):
     def symbols(obj):
         return {address: name for address, kind, name, source in nm(obj)}
 
-    def function_linkage(die, dies):
-        function = die.parent
+    def function_linkage(entry, entries):
+        function = entry.parent
         while function is not None and function.tag != 'DW_TAG_subprogram':
             function = function.parent
         seen = set()
@@ -62,7 +62,7 @@ def install(layout):
                 return linkage
             reference = function.reference('DW_AT_specification') or function.reference('DW_AT_abstract_origin')
             if reference is not None:
-                function = dies.get(reference)
+                function = entries.get(reference)
                 continue
             function = function.parent
             while function is not None and function.tag != 'DW_TAG_subprogram':
@@ -73,24 +73,24 @@ def install(layout):
     def tls_symbols(obj):
         # MinGW thread-locals are not always named .tls$$. DWARF marks them.
         # A concrete function often names itself only through abstract_origin.
-        dies, _, _ = layout.parse_dwarf(obj)
+        entries, _, _ = layout.parse_dwarf(obj)
         found = set()
-        for die in dies.values():
-            if die.tag != 'DW_TAG_variable':
+        for entry in entries.values():
+            if entry.tag != 'DW_TAG_variable':
                 continue
-            location = die.attributes.get('DW_AT_location') or ''
+            location = entry.attributes.get('DW_AT_location') or ''
             if 'DW_OP_GNU_push_tls_address' not in location:
                 continue
-            declaration = die
-            reference = die.reference('DW_AT_specification') or die.reference('DW_AT_abstract_origin')
+            declaration = entry
+            reference = entry.reference('DW_AT_specification') or entry.reference('DW_AT_abstract_origin')
             if reference is not None:
-                declaration = dies.get(reference, die)
-            linkage = declaration.text('DW_AT_linkage_name') or die.text('DW_AT_linkage_name')
+                declaration = entries.get(reference, entry)
+            linkage = declaration.text('DW_AT_linkage_name') or entry.text('DW_AT_linkage_name')
             if linkage:
                 found.add('_' + linkage)
                 continue
-            name = declaration.text('DW_AT_name') or die.text('DW_AT_name')
-            function = function_linkage(die, dies) or function_linkage(declaration, dies)
+            name = declaration.text('DW_AT_name') or entry.text('DW_AT_name')
+            function = function_linkage(entry, entries) or function_linkage(declaration, entries)
             if name and function and function.startswith('_Z'):
                 found.add('__ZZ' + function[2:] + 'E' + str(len(name)) + name)
         return found
@@ -150,13 +150,13 @@ def install(layout):
                 name = name[:at + 1] + '()' + name[stop + 1:]
         return name
 
-    def variable_cached(unit, die):
-        location = die.attributes.get('DW_AT_location')
+    def variable_cached(unit, entry):
+        location = entry.attributes.get('DW_AT_location')
         if not location or not location.startswith(('DW_OP_addr ', 'DW_OP_addrx ')):
             return
-        declaration = unit.dies.get(die.reference('DW_AT_specification') or die.reference('DW_AT_abstract_origin'), die)
-        kind = declaration.reference('DW_AT_type') or die.reference('DW_AT_type')
-        link = declaration.text('DW_AT_linkage_name') or die.text('DW_AT_linkage_name')
+        declaration = unit.dies.get(entry.reference('DW_AT_specification') or entry.reference('DW_AT_abstract_origin'), entry)
+        kind = declaration.reference('DW_AT_type') or entry.reference('DW_AT_type')
+        link = declaration.text('DW_AT_linkage_name') or entry.text('DW_AT_linkage_name')
         symbol = '_' + link if link else None
         match = re.match(r'DW_OP_addrx (0x[0-9a-f]+)$', location)
         if not symbol and match:
@@ -164,8 +164,8 @@ def install(layout):
         # COFF objects leave every static at address 0, and a function-local
         # static often has no linkage name. Rebuild the Itanium local symbol.
         if not symbol:
-            name = declaration.text('DW_AT_name') or die.text('DW_AT_name')
-            function = die.parent
+            name = declaration.text('DW_AT_name') or entry.text('DW_AT_name')
+            function = entry.parent
             while function is not None and function.tag != 'DW_TAG_subprogram':
                 function = function.parent
             linkage = None
@@ -203,10 +203,10 @@ def install(layout):
         for name, addresses in seen.items():
             if len(addresses) == 1:
                 by_name[name] = next(iter(addresses))
-        dies, roots, debug_addresses = layout.parse_dwarf(binary)
+        entries, roots, debug_addresses = layout.parse_dwarf(binary)
 
-        def remember(obj_name, die):
-            location = die.attributes.get('DW_AT_location') or ''
+        def remember(obj_name, entry):
+            location = entry.attributes.get('DW_AT_location') or ''
             address = None
             absolute = re.search(r'DW_OP_addr (0x[0-9a-f]+)', location)
             indexed = re.search(r'DW_OP_addrx (0x[0-9a-f]+)', location)
@@ -218,15 +218,15 @@ def install(layout):
                     address = debug_addresses[index]
             if address is None:
                 return
-            declaration = dies.get(die.reference('DW_AT_specification') or die.reference('DW_AT_abstract_origin'), die)
-            link = (declaration.text('DW_AT_linkage_name') if declaration is not None else None) or die.text('DW_AT_linkage_name')
+            declaration = entries.get(entry.reference('DW_AT_specification') or entry.reference('DW_AT_abstract_origin'), entry)
+            link = (declaration.text('DW_AT_linkage_name') if declaration is not None else None) or entry.text('DW_AT_linkage_name')
             if link:
                 by_object[obj_name, '_' + link] = address
                 return
-            name = (declaration.text('DW_AT_name') if declaration is not None else None) or die.text('DW_AT_name')
-            function = function_linkage(die, dies)
+            name = (declaration.text('DW_AT_name') if declaration is not None else None) or entry.text('DW_AT_name')
+            function = function_linkage(entry, entries)
             if function is None and declaration is not None:
-                function = function_linkage(declaration, dies)
+                function = function_linkage(declaration, entries)
             if name and function and function.startswith('_Z'):
                 forms = [function]
                 if 'C1E' in function or 'C2E' in function or 'D1E' in function or 'D2E' in function:
@@ -236,10 +236,10 @@ def install(layout):
             elif name:
                 by_object[obj_name, '_' + name] = address
 
-        def walk(obj_name, die):
-            if die.tag == 'DW_TAG_variable':
-                remember(obj_name, die)
-            for child in die.children:
+        def walk(obj_name, entry):
+            if entry.tag == 'DW_TAG_variable':
+                remember(obj_name, entry)
+            for child in entry.children:
                 walk(obj_name, child)
 
         for unit in roots:
