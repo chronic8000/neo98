@@ -12,6 +12,7 @@
 // way the driver's setup did. Global preferences are in Gpu::preferences and
 // take effect immediately on Apply (Application::Load3DSettings); per-API
 // capability and trace toggles apply from the next program launch.
+#include "dll_routes.h"
 #include "x86_glide_banner.h"
 namespace
 {
@@ -381,12 +382,21 @@ void FormatInfoText(const Gpu::Backend &gpu, char *out, unsigned size)
         snprintf(fps_cap, sizeof fps_cap, "%u Hz", Gpu::preferences.glide_max_fps);
     else
         snprintf(fps_cap, sizeof fps_cap, "uncapped");
+    const unsigned dx_max = gpu.DriverModel9() ? 9u : gpu.DriverModel8() ? 8u : 7u;
+    const bool has_glide3 = DllRoutes::Of("GLIDE3X.DLL") == DllRoutes::Route::Native;
+    const char *glide_text = Gpu::preferences.no_glide ? "disabled"
+                             : has_glide3 ? "Glide 2/3 (GLIDE2X/3X)"
+                                          : "Glide 2 (GLIDE2X.DLL)";
+    const char *gl_text = Gpu::preferences.no_opengl ? "software (OPENGL32.DLL)"
+                          : Gpu::preferences.gl_no_minigl ? "OPENGL32.DLL 1.1 (MiniGL off)"
+                                                         : "OPENGL32.DLL 1.1 + MiniGL";
     snprintf(out, size,
-             "DirectX 5 to 9%s\n%s\nOPENGL32.DLL 1.1%s\nGlide 2 (GLIDE2X.DLL)\n%s\n%s\n%s\n%s\n%s\n%s",
+             "DirectX 5 to %u%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s\n%s",
+             dx_max,
              (gpu.TransformAndLight() && !Gpu::preferences.d3d_no_tnl) ? ", HW T&L" : "",
              (gpu.PixelShaders() && gpu.VertexShaders()) ? "PS 1.4, VS 1.1"
              : gpu.PixelShaders() ? "PS 1.4" : gpu.VertexShaders() ? "VS 1.1" : "fixed-function",
-             Gpu::preferences.gl_no_minigl ? " (MiniGL off)" : " + MiniGL",
+             gl_text, glide_text,
              (gpu.CompressedTextures() && !Gpu::preferences.d3d_no_dxt) ? "DXT1 to DXT5" : "none",
              filter, lod, vsync, color, fps_cap);
 }
