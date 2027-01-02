@@ -1660,8 +1660,11 @@ unsigned Application::DefaultWindowMessage(unsigned hwnd, unsigned message, unsi
         if (kept) PopHostFrame();
         return 0;
     }
-    if (message == 0x112 && ((wp & 0xfff0) == 0xf010 || (wp & 0xfff0) == 0xf000) &&
-        (User::Style(hwnd) & 0xc0000000) != 0x40000000)
+    // Child windows with a caption or a sizing frame take the same loop:
+    // MDI children, and a form inside a designer. The earlier check left
+    // every WS_CHILD window out, so a drag sent SC_MOVE or SC_SIZE and
+    // then nothing moved.
+    if (message == 0x112 && ((wp & 0xfff0) == 0xf010 || (wp & 0xfff0) == 0xf000))
     {
         // USER into the modal loop. A nonzero hit
         // nibble means the mouse started it, zero the system menu or a key.
