@@ -159,6 +159,7 @@ transient  X86::Application::ExceptionEnvironment::FilterCall sites=1  # one cal
 transient  X86::Application::ExceptionEnvironment::Handler sites=1  # after the handler Call it must unlink its SEH guard and free dispatcher storage
 transient  X86::Application::ExceptionEnvironment::ThreadTerminate sites=1  # RtlUnwind runs cleanup handlers; after Call it checks abandonment and terminates the process, with no saved continuation
 transient  X86::Application::FindEnvironment::Hook sites=2  # one callback inside a call
+transient  X86::Application::FlatThunkDispatch sites=1  # RunDLL_CallEntry16 invokes one 16-bit entry point inside the thunk call
 transient  X86::Application::FlatThunkHostedCall sites=1  # 16-bit code inside one call (a driver, a library entry, an enumeration)
 transient  X86::Application::FontQueryApi::E::Callback sites=2  # font enumeration retains its iteration and output buffers
 transient  X86::Application::Gdi32GateApi sites=1  # one callback inside a call

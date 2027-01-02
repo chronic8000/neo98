@@ -82,6 +82,7 @@ transient  X86::Application::ExceptionEnvironment::Handler sites=1  # after the 
 resumable  X86::Application::FaultBox sites=1  # final exception UI recorded separately; after load Close terminates the process
 transient  X86::Application::FindEnvironment::Hook sites=2  # one callback inside a call
 resumable  X86::Application::FinishWin16PropertySheet sites=2  # remaining reverse page-release loop is owned by the persistent controller; each release passes its record
+transient  X86::Application::FlatThunkDispatch sites=1  # RunDLL_CallEntry16 invokes one 16-bit entry point inside the thunk call
 transient  X86::Application::FlatThunkHostedCall sites=1  # 16-bit code inside one call (a driver, a library entry, an enumeration)
 transient  X86::Application::FontQueryApi::E::Callback sites=2  # Font enumeration retains its iteration and output buffers.
 transient  X86::Application::Gdi32GateApi sites=1  # one callback inside a call

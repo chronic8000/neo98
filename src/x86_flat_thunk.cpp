@@ -73,6 +73,7 @@ enum Routine
     PifPageCreate,
     PifPageDestroy,
     CplApplet16,
+    RunDllEntry16,
     ExitWindows16,
     FormatDrive16,
 };
@@ -118,6 +119,10 @@ const Target targets[] = {
     // CPlApplet, hwnd, message, lParam1 and the mapped lParam2, nine words);
     // the routine calls the applet and widens CPLINFO and NEWCPLINFO. See Application::CplEntry16.
     {"shell.dll", "Shl3216_ThunkData16", 0x0f, 9, CplApplet16, "SHELL32 RVA 0x314a9, CallCPLEntry16"},
+    // SHELL.DLL, RunDLL_CallEntry16: RUNDLL32 calls a 16-bit DLL entry point
+    // (such as SETUPX!InstallHinfSection) through SHELL32 ordinal 122, which
+    // pushes (FARPROC entry, WORD hwnd, WORD hinst, SEGPTR cmdline, WORD nCmdShow).
+    {"shell.dll", "Shl3216_ThunkData16", 0x00, 7, RunDllEntry16, "SHELL32 RVA 0x31633, RunDLL_CallEntry16"},
     // Forward ExitWindows with a DWORD argument and a zero WORD.
     // RestartDialog uses this after display settings require a restart.
     {"shell.dll", "Shl3216_ThunkData16", 0x08, 2, ExitWindows16, "SHELL32 RVA 0x315ac, RestartDialog"},
@@ -761,6 +766,17 @@ bool Application::FlatThunkDispatch(ThunkConnection *connection, unsigned index,
         result = CplEntry16(words[0], words[1] << 16 | words[2], words[3], words[4], words[5] << 16 | words[6],
                             words[7] << 16 | words[8]);
         break;
+    case RunDllEntry16:
+    {
+        const unsigned entry = words[0] << 16 | words[1];
+        const unsigned data = Win16HostedInstance(words[3]);
+        const unsigned push[] = {words[2] & 0xffff, words[3] & 0xffff, words[4] & 0xffff, words[5] & 0xffff,
+                                 words[6] & 0xffff};
+        bool returned = false;
+        const unsigned answer = Win16HostedCall(entry, push, 5, data, nullptr, &returned);
+        result = returned ? answer : 0u;
+        break;
+    }
     case ExitWindows16:
         // USER: the code as given, no flags (EndSession).
         result = EndSession(0, Read32(frame + 8));
