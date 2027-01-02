@@ -2930,6 +2930,7 @@ void Application::DosVmVoodoo()
             d.voodoo = new DosVoodoo::Renderer(*gpu_backend, process_id | 0x20000000u);
         }
         unsigned scale = 1;
+        if (Gpu::preferences.voodoo_scale >= 1 && Gpu::preferences.voodoo_scale <= 4) scale = Gpu::preferences.voodoo_scale;
         if (const char *text = getenv("NEO98_VOODOO_SCALE")) scale = unsigned(atoi(text));
         else if (whole_display && frame.width && frame.height)
         {
@@ -3464,7 +3465,7 @@ void Application::RunDosVm()
     // With a GPU backend that draws the pixel pipeline of the card, the
     // machine hands over what its 3dfx Voodoo draws; without one it draws
     // the card itself, in software. NEO98_VOODOO_SOFTWARE asks for that too.
-    d.launch.voodoo_host = gpu_backend && gpu_backend->Glide() && provider->VoodooFrame && !getenv("NEO98_VOODOO_SOFTWARE");
+    d.launch.voodoo_host = gpu_backend && gpu_backend->Glide() && provider->VoodooFrame && !Gpu::preferences.voodoo_software && !getenv("NEO98_VOODOO_SOFTWARE");
 #endif
     DosCountry(); // the machine takes it from DosVm::Country
     d.session = provider->Start(provider->owner, d.launch, error, sizeof error);

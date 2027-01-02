@@ -84,7 +84,7 @@ bool Application::GlideRegistryString(const char *value, char *out, unsigned cap
 
 bool Application::GlideAvailable()
 {
-    return gpu_backend != nullptr && gpu_backend->Glide() && !getenv("NEO98_NO_GLIDE");
+    return gpu_backend != nullptr && gpu_backend->Glide() && !Gpu::preferences.no_glide && !getenv("NEO98_NO_GLIDE");
 }
 
 // The calls that may wait, change the display mode or return on the FPU

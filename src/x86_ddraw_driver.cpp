@@ -10,6 +10,7 @@
 //
 #include "win98_ddraw_driver.h"
 #include "win98_ddhal.h"
+#include "gpu_backend.h"
 #include "x86_app.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -172,10 +173,10 @@ void Application::PaceFrame(unsigned periods)
 {
     // Benchmark opt-in. Normal runs retain the display clock because some
     // games advance animations once per frame rather than by elapsed time.
-    if (getenv("NEO98_UNCAPPED")) return;
+    if (Gpu::preferences.uncapped || getenv("NEO98_UNCAPPED")) return;
     ++paced_frame_serial;
     const unsigned long long period = RefreshMicroseconds() * periods, now = Now();
-    if (getenv("NEO98_TRACE_PACING"))
+    if (Gpu::preferences.trace_pacing || getenv("NEO98_TRACE_PACING"))
         fprintf(stderr, "PACE now=%llu previous=%llu presents=%u thread=%u\n", now, dci_frame_time,
                 hal_presents, current_thread);
     if (dci_frame_time && now < dci_frame_time + period)

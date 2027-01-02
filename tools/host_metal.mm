@@ -1119,11 +1119,11 @@ class MetalBackend final : public Gpu::Backend
     bool SignedByteTextures() const override { return true; }
     // NEO98_D3D_NO_TNL=1 hides the transform-and-lighting device, so a
     // program can be compared on both devices.
-    bool TransformAndLight() const override { return !getenv("NEO98_D3D_NO_TNL"); }
-    bool DriverModel8() const override { return !getenv("NEO98_D3D_DX7_DRIVER"); }
-    bool DriverModel9() const override { return DriverModel8() && !getenv("NEO98_D3D_DX8_DRIVER"); }
-    bool PixelShaders() const override { return !Gpu::preferences.fixed_function && !getenv("NEO98_D3D_NO_PIXEL_SHADERS"); }
-    bool VertexShaders() const override { return !Gpu::preferences.fixed_function && !getenv("NEO98_D3D_NO_VERTEX_SHADERS"); }
+    bool TransformAndLight() const override { return !Gpu::preferences.d3d_no_tnl && !getenv("NEO98_D3D_NO_TNL"); }
+    bool DriverModel8() const override { return Gpu::preferences.d3d_driver_model >= 8 && !getenv("NEO98_D3D_DX7_DRIVER"); }
+    bool DriverModel9() const override { return DriverModel8() && Gpu::preferences.d3d_driver_model >= 9 && !getenv("NEO98_D3D_DX8_DRIVER"); }
+    bool PixelShaders() const override { return !Gpu::preferences.fixed_function && !Gpu::preferences.d3d_no_ps && !getenv("NEO98_D3D_NO_PIXEL_SHADERS"); }
+    bool VertexShaders() const override { return !Gpu::preferences.fixed_function && !Gpu::preferences.d3d_no_vs && !getenv("NEO98_D3D_NO_VERTEX_SHADERS"); }
 
     bool Begin(const Surface &target, const Surface *depth) override
     {

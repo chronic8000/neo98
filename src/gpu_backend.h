@@ -336,6 +336,18 @@ struct Preferences
     bool trace_glide = false;      // NEO98_TRACE_GLIDE
     bool trace_d3d = false;        // NEO98_TRACE_D3D
     bool trace_ddhal = false;      // NEO98_TRACE_DDHAL_TARGET
+    unsigned d3d_driver_model = 9; // 9, 8, or 7 (NEO98_D3D_DX7/DX8_DRIVER)
+    bool d3d_no_ps = false;        // NEO98_D3D_NO_PIXEL_SHADERS
+    bool d3d_no_vs = false;        // NEO98_D3D_NO_VERTEX_SHADERS
+    int d3d_dither = -1;           // -1: app, 0: off, 1: always (NEO98_D3D_DITHER)
+    bool uncapped = false;         // NEO98_UNCAPPED (DirectDraw pacing)
+    bool no_glide = false;         // NEO98_NO_GLIDE
+    unsigned voodoo_scale = 0;     // 0: auto, 1..4 (NEO98_VOODOO_SCALE)
+    bool voodoo_software = false;  // NEO98_VOODOO_SOFTWARE
+    bool no_opengl = false;        // NEO98_NO_OPENGL
+    bool gl_no_batch = false;      // NEO98_OPENGL_BATCH=0
+    bool trace_opengl = false;     // NEO98_TRACE_OPENGL
+    bool trace_pacing = false;     // NEO98_TRACE_PACING
 };
 inline Preferences preferences;
 // The anisotropy of a Direct3D sampler with the filters D3DTSS_MAGFILTER,

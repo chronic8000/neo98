@@ -104,7 +104,7 @@ unsigned Application::OpenGLArgumentCount(const char *name)
     return ~0u;
 }
 
-bool Application::OpenGLAvailable() { return gpu_backend != nullptr && !getenv("NEO98_NO_OPENGL"); }
+bool Application::OpenGLAvailable() { return gpu_backend != nullptr && !Gpu::preferences.no_opengl && !getenv("NEO98_NO_OPENGL"); }
 
 struct Application::OpenGLState
 {
@@ -226,7 +226,7 @@ class OpenGLGuest final : public OpenGL::Guest
         auto &st = *app.opengl;
         const char *setting = getenv("NEO98_OPENGL_BATCH");
         if (app.cpu->Backend() != CpuBackend::Native || !app.fast_gates || app.trace_calls || app.export_census ||
-            (setting && !strcmp(setting, "0"))) return st.table;
+            Gpu::preferences.gl_no_batch || (setting && !strcmp(setting, "0"))) return st.table;
         auto found = st.batches.find(thread);
         if (found != st.batches.end()) return found->second.table;
         if (!st.batch_common)
@@ -387,7 +387,7 @@ void Application::OpenGLPresent(unsigned hwnd, const OpenGL::Picture &picture)
     const Gdi::HDC dc = User::GetDC(hwnd);
     // NEO98_TRACE_OPENGL=1: one line per picture, with the number of pixels
     // that are not black, for a run that shows nothing.
-    static const bool trace = getenv("NEO98_TRACE_OPENGL") != nullptr;
+    const bool trace = Gpu::preferences.trace_opengl || getenv("NEO98_TRACE_OPENGL") != nullptr;
     if (trace && log)
     {
         Gpu::Surface source;

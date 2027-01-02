@@ -78,14 +78,17 @@ constexpr unsigned IdBanner = 108, IdBackend = 109,
                    IdOk = 1, IdCancel = 2, IdModalDefaults = 300,
                    // Glide modal
                    IdScale = 101, IdSmooth = 102, IdGlideMaxFps = 310, IdGlideLfb = 311,
+                   IdGlideEnable = 312, IdVoodooScale = 313, IdVoodooSw = 314,
                    // Direct3D modal
                    IdShaders = 104, IdD3dTnl = 320, IdD3dDxt = 321, IdD3dBump = 322,
+                   IdD3dModel = 323, IdD3dPs = 324, IdD3dVs = 325, IdD3dDither = 326, IdUncapped = 327,
                    // OpenGL modal
-                   IdGlMiniGl = 330,
+                   IdGlMiniGl = 330, IdGlEnable = 331, IdGlBatch = 332,
                    // Color modal
                    IdGamma = 340, IdBrightness = 105, IdContrast = 341,
                    // Diagnostics modal
                    IdTraceGlide = 350, IdTraceD3d = 351, IdTraceDdhal = 352, IdDiagFps = 353,
+                   IdTraceGl = 354, IdTracePacing = 355,
                    // Game Profiles modal
                    IdProfExe = 360, IdProfAdd = 361, IdProfList = 362, IdProfRemove = 363,
                    IdProfAniso = 364, IdProfShaders = 365, IdProfVsync = 366, IdProfScale = 367,
@@ -110,6 +113,12 @@ const char *const GlideFpsChoices[] = {"Uncapped", "60 Hz", "75 Hz", "85 Hz"};
 const int GlideFpsValues[] = {0, 60, 75, 85};
 const char *const GlideLfbChoices[] = {"Full access (default)", "No Aux buffer", "Write-only (skip reads)"};
 const int GlideLfbValues[] = {0, 1, 2};
+const char *const VoodooScaleChoices[] = {"Automatic", "1x", "2x", "3x", "4x"};
+const int VoodooScaleValues[] = {0, 1, 2, 3, 4};
+const char *const D3dModelChoices[] = {"DirectX 9 (default)", "DirectX 8", "DirectX 7"};
+const int D3dModelValues[] = {9, 8, 7};
+const char *const DitherChoices[] = {"As the program asks", "Always off", "Always on"};
+const int DitherValues[] = {-1, 0, 1};
 const char *const GammaChoices[] = {"0.50 (very dark)", "0.75", "1.00 (normal)", "1.15", "1.30 (classic 3dfx)", "1.50", "1.75", "2.00 (very bright)"};
 const int GammaValues[] = {50, 75, 100, 115, 130, 150, 175, 200};
 const char *const BrightnessChoices[] = {"Darker (0.80)", "Slightly darker (0.90)", "Normal (1.00)", "Slightly brighter (1.10)", "Brighter (1.25)",
@@ -135,6 +144,9 @@ struct PageDraft
     int glide_max_fps = 0, glide_lfb_mode = 0, gl_no_minigl = 0;
     int gamma = 100, brightness = 100, contrast = 100;
     int trace_glide = 0, trace_d3d = 0, trace_ddhal = 0;
+    int d3d_model = 9, d3d_no_ps = 0, d3d_no_vs = 0, d3d_dither = -1, uncapped = 0;
+    int no_glide = 0, voodoo_scale = 0, voodoo_software = 0;
+    int no_opengl = 0, gl_no_batch = 0, trace_opengl = 0, trace_pacing = 0;
 
     void ResetDefaults()
     {
@@ -143,6 +155,9 @@ struct PageDraft
         glide_max_fps = 0; glide_lfb_mode = 0; gl_no_minigl = 0;
         gamma = 100; brightness = 100; contrast = 100;
         trace_glide = 0; trace_d3d = 0; trace_ddhal = 0;
+        d3d_model = 9; d3d_no_ps = 0; d3d_no_vs = 0; d3d_dither = -1; uncapped = 0;
+        no_glide = 0; voodoo_scale = 0; voodoo_software = 0;
+        no_opengl = 0; gl_no_batch = 0; trace_opengl = 0; trace_pacing = 0;
     }
 };
 PageDraft page_draft;
@@ -242,47 +257,59 @@ std::vector<unsigned char> GlideInfoTemplate()
 }
 std::vector<unsigned char> ModalGlideTemplate()
 {
-    TemplateWriter t = ModalHead("3dfx / Glide Settings", 248, 168, 12);
-    t.Item(GroupBox, 7, 7, 234, 132, 0xffff, Button, "3dfx Glide (GLIDE2X / GLIDE3X)");
-    t.Item(0x0, 16, 22, 76, 8, 0xffff, Static, "&Internal resolution:");
-    t.Item(List, 96, 20, 136, 120, IdScale, Combo, "");
-    t.Item(CheckBox, 16, 40, 214, 10, IdSmooth, Button, "&Smooth edges (4x supersampling)");
-    t.Item(0x0, 16, 57, 76, 8, 0xffff, Static, "Frame &rate cap:");
-    t.Item(List, 96, 55, 136, 70, IdGlideMaxFps, Combo, "");
-    t.Item(0x0, 16, 74, 76, 8, 0xffff, Static, "&LFB access mode:");
-    t.Item(List, 96, 72, 136, 60, IdGlideLfb, Combo, "");
-    t.Item(0x0, 16, 96, 216, 30, 0xffff, Static,
-           "Counts from the next start of a Glide program.\nUse Write-Only LFB if a title stalls on frame buffer reads.");
-    t.Item(PushButton, 7, 146, 56, 14, IdModalDefaults, Button, "&Defaults");
-    t.Item(DefPushButton, 125, 146, 56, 14, IdOk, Button, "OK");
-    t.Item(PushButton, 185, 146, 56, 14, IdCancel, Button, "Cancel");
+    TemplateWriter t = ModalHead("3dfx / Glide & DOS Voodoo Settings", 248, 194, 16);
+    t.Item(GroupBox, 7, 7, 234, 158, 0xffff, Button, "3dfx Glide (GLIDE2X / GLIDE3X)");
+    t.Item(CheckBox, 16, 20, 214, 10, IdGlideEnable, Button, "Enable 3dfx &Glide (GLIDE2X.DLL)");
+    t.Item(0x0, 16, 36, 76, 8, 0xffff, Static, "&Internal resolution:");
+    t.Item(List, 96, 34, 136, 120, IdScale, Combo, "");
+    t.Item(CheckBox, 16, 52, 214, 10, IdSmooth, Button, "&Smooth edges (4x supersampling)");
+    t.Item(0x0, 16, 68, 76, 8, 0xffff, Static, "Frame &rate cap:");
+    t.Item(List, 96, 66, 136, 70, IdGlideMaxFps, Combo, "");
+    t.Item(0x0, 16, 85, 76, 8, 0xffff, Static, "&LFB access mode:");
+    t.Item(List, 96, 83, 136, 60, IdGlideLfb, Combo, "");
+    t.Item(0x0, 16, 104, 76, 8, 0xffff, Static, "DOS &Voodoo scale:");
+    t.Item(List, 96, 102, 136, 70, IdVoodooScale, Combo, "");
+    t.Item(CheckBox, 16, 121, 214, 10, IdVoodooSw, Button, "Use soft&ware DOS Voodoo rasterizer");
+    t.Item(0x0, 16, 138, 216, 18, 0xffff, Static, "Counts from next program start.");
+    t.Item(PushButton, 7, 172, 56, 14, IdModalDefaults, Button, "&Defaults");
+    t.Item(DefPushButton, 125, 172, 56, 14, IdOk, Button, "OK");
+    t.Item(PushButton, 185, 172, 56, 14, IdCancel, Button, "Cancel");
     return t.bytes;
 }
 std::vector<unsigned char> ModalD3dTemplate()
 {
-    TemplateWriter t = ModalHead("Direct3D Settings", 248, 154, 10);
-    t.Item(GroupBox, 7, 7, 234, 118, 0xffff, Button, "Direct3D (DirectX 5 to 9)");
-    t.Item(0x0, 16, 22, 70, 8, 0xffff, Static, "Direct3D &shaders:");
-    t.Item(List, 88, 20, 144, 60, IdShaders, Combo, "");
-    t.Item(CheckBox, 16, 42, 214, 10, IdD3dTnl, Button, "Enable hardware &Transform && Lighting (T&&L)");
-    t.Item(CheckBox, 16, 57, 214, 10, IdD3dDxt, Button, "Enable &compressed textures (DXT1-DXT5)");
-    t.Item(CheckBox, 16, 72, 214, 10, IdD3dBump, Button, "Enable &bump mapping (EMBM, off fixes Descent 3)");
-    t.Item(0x0, 16, 92, 216, 20, 0xffff, Static, "Counts from the next start of a Direct3D program.");
-    t.Item(PushButton, 7, 132, 56, 14, IdModalDefaults, Button, "&Defaults");
-    t.Item(DefPushButton, 125, 132, 56, 14, IdOk, Button, "OK");
-    t.Item(PushButton, 185, 132, 56, 14, IdCancel, Button, "Cancel");
+    TemplateWriter t = ModalHead("Direct3D & DirectDraw Settings", 248, 194, 17);
+    t.Item(GroupBox, 7, 7, 234, 158, 0xffff, Button, "Direct3D (DirectX 5 to 9) and DirectDraw");
+    t.Item(0x0, 16, 22, 68, 8, 0xffff, Static, "Driver &model:");
+    t.Item(List, 88, 20, 144, 60, IdD3dModel, Combo, "");
+    t.Item(0x0, 16, 39, 68, 8, 0xffff, Static, "Direct3D &shaders:");
+    t.Item(List, 88, 37, 144, 60, IdShaders, Combo, "");
+    t.Item(CheckBox, 16, 56, 102, 10, IdD3dPs, Button, "&Pixel shaders 1.4");
+    t.Item(CheckBox, 124, 56, 108, 10, IdD3dVs, Button, "&Vertex shaders 1.1");
+    t.Item(CheckBox, 16, 72, 102, 10, IdD3dTnl, Button, "Hardware &T&&L");
+    t.Item(CheckBox, 124, 72, 108, 10, IdD3dDxt, Button, "&DXT1-DXT5 textures");
+    t.Item(CheckBox, 16, 88, 102, 10, IdD3dBump, Button, "&Bump map (EMBM)");
+    t.Item(CheckBox, 124, 88, 108, 10, IdUncapped, Button, "&Uncapped DDRAW");
+    t.Item(0x0, 16, 107, 68, 8, 0xffff, Static, "16-bit dithe&ring:");
+    t.Item(List, 88, 105, 144, 60, IdD3dDither, Combo, "");
+    t.Item(0x0, 16, 126, 216, 22, 0xffff, Static, "Turn off Bump map for Descent 3. Counts from next launch.");
+    t.Item(PushButton, 7, 172, 56, 14, IdModalDefaults, Button, "&Defaults");
+    t.Item(DefPushButton, 125, 172, 56, 14, IdOk, Button, "OK");
+    t.Item(PushButton, 185, 172, 56, 14, IdCancel, Button, "Cancel");
     return t.bytes;
 }
 std::vector<unsigned char> ModalOpenGlTemplate()
 {
-    TemplateWriter t = ModalHead("OpenGL & MiniGL Settings", 248, 116, 6);
-    t.Item(GroupBox, 7, 7, 234, 80, 0xffff, Button, "OpenGL ICD and 3dfx MiniGL");
-    t.Item(CheckBox, 16, 22, 214, 10, IdGlMiniGl, Button, "Enable &3DFXVGL / MiniGL (Quake, Half-Life)");
-    t.Item(0x0, 16, 40, 216, 36, 0xffff, Static,
-           "Texture filtering (Anisotropic) and LOD bias follow the global settings on the 3D Tools tab.\nDisable MiniGL to use standard OPENGL32.DLL.");
-    t.Item(PushButton, 7, 94, 56, 14, IdModalDefaults, Button, "&Defaults");
-    t.Item(DefPushButton, 125, 94, 56, 14, IdOk, Button, "OK");
-    t.Item(PushButton, 185, 94, 56, 14, IdCancel, Button, "Cancel");
+    TemplateWriter t = ModalHead("OpenGL & MiniGL Settings", 248, 144, 8);
+    t.Item(GroupBox, 7, 7, 234, 108, 0xffff, Button, "OpenGL ICD and 3dfx MiniGL");
+    t.Item(CheckBox, 16, 22, 214, 10, IdGlEnable, Button, "Enable &hardware OpenGL ICD");
+    t.Item(CheckBox, 16, 38, 214, 10, IdGlBatch, Button, "Enable OpenGL draw &batching");
+    t.Item(CheckBox, 16, 54, 214, 10, IdGlMiniGl, Button, "Enable &3DFXVGL / MiniGL (Quake, Half-Life)");
+    t.Item(0x0, 16, 72, 216, 34, 0xffff, Static,
+           "Texture filtering (Anisotropic) and LOD bias follow the global settings on the 3D Tools tab.\nDisable hardware ICD to use software OPENGL32.DLL.");
+    t.Item(PushButton, 7, 122, 56, 14, IdModalDefaults, Button, "&Defaults");
+    t.Item(DefPushButton, 125, 122, 56, 14, IdOk, Button, "OK");
+    t.Item(PushButton, 185, 122, 56, 14, IdCancel, Button, "Cancel");
     return t.bytes;
 }
 std::vector<unsigned char> ModalColorTemplate()
@@ -302,16 +329,17 @@ std::vector<unsigned char> ModalColorTemplate()
 }
 std::vector<unsigned char> ModalDiagTemplate()
 {
-    TemplateWriter t = ModalHead("Diagnostics & Tracing", 240, 132, 9);
-    t.Item(GroupBox, 7, 7, 226, 96, 0xffff, Button, "3D tracing and telemetry");
-    t.Item(CheckBox, 16, 22, 206, 10, IdTraceGlide, Button, "Trace 3dfx &Glide calls (NEO98_TRACE_GLIDE)");
-    t.Item(CheckBox, 16, 37, 206, 10, IdTraceD3d, Button, "Trace &Direct3D calls (NEO98_TRACE_D3D)");
-    t.Item(CheckBox, 16, 52, 206, 10, IdTraceDdhal, Button, "Trace DD&HAL targets (NEO98_TRACE_DDHAL)");
-    t.Item(CheckBox, 16, 67, 206, 10, IdDiagFps, Button, "Show &frame rate in window title");
-    t.Item(0x0, 16, 84, 206, 12, 0xffff, Static, "Trace logs are written to the host console/log.");
-    t.Item(PushButton, 7, 110, 56, 14, IdModalDefaults, Button, "&Defaults");
-    t.Item(DefPushButton, 117, 110, 56, 14, IdOk, Button, "OK");
-    t.Item(PushButton, 177, 110, 56, 14, IdCancel, Button, "Cancel");
+    TemplateWriter t = ModalHead("Diagnostics & Tracing", 248, 150, 11);
+    t.Item(GroupBox, 7, 7, 234, 114, 0xffff, Button, "3D tracing and telemetry");
+    t.Item(CheckBox, 16, 22, 214, 10, IdTraceGlide, Button, "Trace 3dfx &Glide calls (NEO98_TRACE_GLIDE)");
+    t.Item(CheckBox, 16, 37, 214, 10, IdTraceD3d, Button, "Trace &Direct3D calls (NEO98_TRACE_D3D)");
+    t.Item(CheckBox, 16, 52, 214, 10, IdTraceDdhal, Button, "Trace DD&HAL targets (NEO98_TRACE_DDHAL)");
+    t.Item(CheckBox, 16, 67, 214, 10, IdTraceGl, Button, "Trace &OpenGL frames (NEO98_TRACE_OPENGL)");
+    t.Item(CheckBox, 16, 82, 214, 10, IdTracePacing, Button, "Trace DDRAW &pacing (NEO98_TRACE_PACING)");
+    t.Item(CheckBox, 16, 97, 214, 10, IdDiagFps, Button, "Show &frame rate in window title");
+    t.Item(PushButton, 7, 128, 56, 14, IdModalDefaults, Button, "&Defaults");
+    t.Item(DefPushButton, 125, 128, 56, 14, IdOk, Button, "OK");
+    t.Item(PushButton, 185, 128, 56, 14, IdCancel, Button, "Cancel");
     return t.bytes;
 }
 std::vector<unsigned char> ModalProfilesTemplate()
@@ -488,6 +516,18 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
         page_draft.trace_glide = setting("NEO98_TRACE_GLIDE", 0) > 0 ? 1 : 0;
         page_draft.trace_d3d = setting("NEO98_TRACE_D3D", 0) > 0 ? 1 : 0;
         page_draft.trace_ddhal = setting("NEO98_TRACE_DDHAL", 0) > 0 ? 1 : 0;
+        page_draft.d3d_model = setting("NEO98_D3D_MODEL", 9);
+        page_draft.d3d_no_ps = setting("NEO98_D3D_NO_PS", 0) > 0 ? 1 : 0;
+        page_draft.d3d_no_vs = setting("NEO98_D3D_NO_VS", 0) > 0 ? 1 : 0;
+        page_draft.d3d_dither = setting("NEO98_D3D_DITHER", -1);
+        page_draft.uncapped = setting("NEO98_UNCAPPED", 0) > 0 ? 1 : 0;
+        page_draft.no_glide = setting("NEO98_NO_GLIDE", 0) > 0 ? 1 : 0;
+        page_draft.voodoo_scale = setting("NEO98_VOODOO_SCALE", 0);
+        page_draft.voodoo_software = setting("NEO98_VOODOO_SOFTWARE", 0) > 0 ? 1 : 0;
+        page_draft.no_opengl = setting("NEO98_NO_OPENGL", 0) > 0 ? 1 : 0;
+        page_draft.gl_no_batch = setting("NEO98_GL_NO_BATCH", 0) > 0 ? 1 : 0;
+        page_draft.trace_opengl = setting("NEO98_TRACE_OPENGL", 0) > 0 ? 1 : 0;
+        page_draft.trace_pacing = setting("NEO98_TRACE_PACING", 0) > 0 ? 1 : 0;
     };
     const unsigned factory_table = tables + 4 * FactoryQuery, init_table = tables + 4 * InitQuery,
                    sheet_table = tables + 4 * SheetQuery;
@@ -815,6 +855,9 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                     "NEO98_D3D_NO_DXT", "NEO98_D3D_NO_BUMP", "NEO98_GLIDE_MAX_FPS", "NEO98_GLIDE_LFB_MODE",
                     "NEO98_GL_NO_MINIGL", "NEO98_GAMMA", "NEO98_BRIGHTNESS", "NEO98_CONTRAST",
                     "NEO98_TRACE_GLIDE", "NEO98_TRACE_D3D", "NEO98_TRACE_DDHAL",
+                    "NEO98_D3D_MODEL", "NEO98_D3D_NO_PS", "NEO98_D3D_NO_VS", "NEO98_D3D_DITHER",
+                    "NEO98_UNCAPPED", "NEO98_NO_GLIDE", "NEO98_VOODOO_SCALE", "NEO98_VOODOO_SOFTWARE",
+                    "NEO98_NO_OPENGL", "NEO98_GL_NO_BATCH", "NEO98_TRACE_OPENGL", "NEO98_TRACE_PACING",
                 };
                 const int values[] = {
                     page_draft.scale, page_draft.smooth, page_draft.anisotropy, page_draft.lod_bias,
@@ -822,6 +865,9 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                     page_draft.d3d_no_dxt, page_draft.d3d_no_bump, page_draft.glide_max_fps, page_draft.glide_lfb_mode,
                     page_draft.gl_no_minigl, page_draft.gamma, page_draft.brightness, page_draft.contrast,
                     page_draft.trace_glide, page_draft.trace_d3d, page_draft.trace_ddhal,
+                    page_draft.d3d_model, page_draft.d3d_no_ps, page_draft.d3d_no_vs, page_draft.d3d_dither,
+                    page_draft.uncapped, page_draft.no_glide, page_draft.voodoo_scale, page_draft.voodoo_software,
+                    page_draft.no_opengl, page_draft.gl_no_batch, page_draft.trace_opengl, page_draft.trace_pacing,
                 };
                 stored = GlidePageStore(names, values, sizeof values / sizeof values[0]);
                 Load3DSettings();
@@ -858,20 +904,30 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             const unsigned kind = lp ? lp : active_modal;
             if (kind == ModalGlide)
             {
+                send(item(IdGlideEnable), BmSetCheck, page_draft.no_glide ? 0 : 1, 0);
                 fill_combo(window, IdScale, ScaleChoices, 9, unsigned(page_draft.scale < 0 || page_draft.scale > 8 ? 0 : page_draft.scale));
                 send(item(IdSmooth), BmSetCheck, page_draft.smooth ? 1 : 0, 0);
                 fill_combo(window, IdGlideMaxFps, GlideFpsChoices, 4, ChoiceOf(GlideFpsValues, page_draft.glide_max_fps, 0));
                 fill_combo(window, IdGlideLfb, GlideLfbChoices, 3, ChoiceOf(GlideLfbValues, page_draft.glide_lfb_mode, 0));
+                fill_combo(window, IdVoodooScale, VoodooScaleChoices, 5, ChoiceOf(VoodooScaleValues, page_draft.voodoo_scale, 0));
+                send(item(IdVoodooSw), BmSetCheck, page_draft.voodoo_software ? 1 : 0, 0);
             }
             else if (kind == ModalD3d)
             {
+                fill_combo(window, IdD3dModel, D3dModelChoices, 3, ChoiceOf(D3dModelValues, page_draft.d3d_model, 0));
                 fill_combo(window, IdShaders, ShaderChoices, 2, page_draft.fixed_function ? 1 : 0);
+                send(item(IdD3dPs), BmSetCheck, page_draft.d3d_no_ps ? 0 : 1, 0);
+                send(item(IdD3dVs), BmSetCheck, page_draft.d3d_no_vs ? 0 : 1, 0);
                 send(item(IdD3dTnl), BmSetCheck, page_draft.d3d_no_tnl ? 0 : 1, 0);
                 send(item(IdD3dDxt), BmSetCheck, page_draft.d3d_no_dxt ? 0 : 1, 0);
                 send(item(IdD3dBump), BmSetCheck, page_draft.d3d_no_bump ? 0 : 1, 0);
+                send(item(IdUncapped), BmSetCheck, page_draft.uncapped ? 1 : 0, 0);
+                fill_combo(window, IdD3dDither, DitherChoices, 3, ChoiceOf(DitherValues, page_draft.d3d_dither, 0));
             }
             else if (kind == ModalOpenGl)
             {
+                send(item(IdGlEnable), BmSetCheck, page_draft.no_opengl ? 0 : 1, 0);
+                send(item(IdGlBatch), BmSetCheck, page_draft.gl_no_batch ? 0 : 1, 0);
                 send(item(IdGlMiniGl), BmSetCheck, page_draft.gl_no_minigl ? 0 : 1, 0);
             }
             else if (kind == ModalColor)
@@ -885,6 +941,8 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                 send(item(IdTraceGlide), BmSetCheck, page_draft.trace_glide ? 1 : 0, 0);
                 send(item(IdTraceD3d), BmSetCheck, page_draft.trace_d3d ? 1 : 0, 0);
                 send(item(IdTraceDdhal), BmSetCheck, page_draft.trace_ddhal ? 1 : 0, 0);
+                send(item(IdTraceGl), BmSetCheck, page_draft.trace_opengl ? 1 : 0, 0);
+                send(item(IdTracePacing), BmSetCheck, page_draft.trace_pacing ? 1 : 0, 0);
                 send(item(IdDiagFps), BmSetCheck, page_draft.frame_rate ? 1 : 0, 0);
             }
             else if (kind == ModalProfiles)
@@ -1029,20 +1087,30 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             {
                 if (active_modal == ModalGlide)
                 {
+                    send(item(IdGlideEnable), BmSetCheck, 1, 0);
                     send(item(IdScale), CbSetCurSel, 0, 0);
                     send(item(IdSmooth), BmSetCheck, 0, 0);
                     send(item(IdGlideMaxFps), CbSetCurSel, 0, 0);
                     send(item(IdGlideLfb), CbSetCurSel, 0, 0);
+                    send(item(IdVoodooScale), CbSetCurSel, 0, 0);
+                    send(item(IdVoodooSw), BmSetCheck, 0, 0);
                 }
                 else if (active_modal == ModalD3d)
                 {
+                    send(item(IdD3dModel), CbSetCurSel, 0, 0);
                     send(item(IdShaders), CbSetCurSel, 0, 0);
+                    send(item(IdD3dPs), BmSetCheck, 1, 0);
+                    send(item(IdD3dVs), BmSetCheck, 1, 0);
                     send(item(IdD3dTnl), BmSetCheck, 1, 0);
                     send(item(IdD3dDxt), BmSetCheck, 1, 0);
                     send(item(IdD3dBump), BmSetCheck, 1, 0);
+                    send(item(IdUncapped), BmSetCheck, 0, 0);
+                    send(item(IdD3dDither), CbSetCurSel, 0, 0);
                 }
                 else if (active_modal == ModalOpenGl)
                 {
+                    send(item(IdGlEnable), BmSetCheck, 1, 0);
+                    send(item(IdGlBatch), BmSetCheck, 1, 0);
                     send(item(IdGlMiniGl), BmSetCheck, 1, 0);
                 }
                 else if (active_modal == ModalColor)
@@ -1056,6 +1124,8 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                     send(item(IdTraceGlide), BmSetCheck, 0, 0);
                     send(item(IdTraceD3d), BmSetCheck, 0, 0);
                     send(item(IdTraceDdhal), BmSetCheck, 0, 0);
+                    send(item(IdTraceGl), BmSetCheck, 0, 0);
+                    send(item(IdTracePacing), BmSetCheck, 0, 0);
                     send(item(IdDiagFps), BmSetCheck, 0, 0);
                 }
                 return 1;
@@ -1064,20 +1134,30 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             {
                 if (active_modal == ModalGlide)
                 {
+                    page_draft.no_glide = ticked(IdGlideEnable) ? 0 : 1;
                     page_draft.scale = int(choice(IdScale, 9, 0));
                     page_draft.smooth = ticked(IdSmooth);
                     page_draft.glide_max_fps = GlideFpsValues[choice(IdGlideMaxFps, 4, 0)];
                     page_draft.glide_lfb_mode = GlideLfbValues[choice(IdGlideLfb, 3, 0)];
+                    page_draft.voodoo_scale = VoodooScaleValues[choice(IdVoodooScale, 5, 0)];
+                    page_draft.voodoo_software = ticked(IdVoodooSw);
                 }
                 else if (active_modal == ModalD3d)
                 {
+                    page_draft.d3d_model = D3dModelValues[choice(IdD3dModel, 3, 0)];
                     page_draft.fixed_function = int(choice(IdShaders, 2, 0));
+                    page_draft.d3d_no_ps = ticked(IdD3dPs) ? 0 : 1;
+                    page_draft.d3d_no_vs = ticked(IdD3dVs) ? 0 : 1;
                     page_draft.d3d_no_tnl = ticked(IdD3dTnl) ? 0 : 1;
                     page_draft.d3d_no_dxt = ticked(IdD3dDxt) ? 0 : 1;
                     page_draft.d3d_no_bump = ticked(IdD3dBump) ? 0 : 1;
+                    page_draft.uncapped = ticked(IdUncapped);
+                    page_draft.d3d_dither = DitherValues[choice(IdD3dDither, 3, 0)];
                 }
                 else if (active_modal == ModalOpenGl)
                 {
+                    page_draft.no_opengl = ticked(IdGlEnable) ? 0 : 1;
+                    page_draft.gl_no_batch = ticked(IdGlBatch) ? 0 : 1;
                     page_draft.gl_no_minigl = ticked(IdGlMiniGl) ? 0 : 1;
                 }
                 else if (active_modal == ModalColor)
@@ -1091,6 +1171,8 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                     page_draft.trace_glide = ticked(IdTraceGlide);
                     page_draft.trace_d3d = ticked(IdTraceD3d);
                     page_draft.trace_ddhal = ticked(IdTraceDdhal);
+                    page_draft.trace_opengl = ticked(IdTraceGl);
+                    page_draft.trace_pacing = ticked(IdTracePacing);
                     page_draft.frame_rate = ticked(IdDiagFps);
                 }
                 return end(IdOk);
