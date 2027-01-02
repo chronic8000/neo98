@@ -2307,6 +2307,26 @@ unsigned Application::Wsock2Control(unsigned block, unsigned size)
         if (hardware_bytes) memcpy(answer + 16, adapters.primary.hardware, hardware_bytes);
         bytes = 16 + hardware_bytes;
     }
+    else if (entity == 0x301 && !instance && klass == 0x200 && id == 0x104)
+    {
+        // IP_MIB_SINGLE_RT_ENTRY_ID (GetBestRouteFromStack in iphlpapi.dll):
+        // context is {1, dest, source}, returning one 30h-byte IPRouteEntry.
+        if (in_length < 0x1c || !virtual_memory.Access(in + 0x14, 8, false)) return TdiInvalidQuery;
+        const U destination = Net(Read32(in + 0x18));
+        IpRoute routes[3];
+        const U count = IpRoutes(adapters, up, routes);
+        int best = -1;
+        for (U i = 0; i < count; ++i)
+            if ((destination & routes[i].mask) == (routes[i].destination & routes[i].mask) &&
+                (best < 0 || routes[i].mask > routes[best].mask))
+                best = int(i);
+        if (best < 0) return 0x1a;
+        const IpRoute &r = routes[best];
+        put(0, Net(r.destination)); put(4, r.index);
+        put(8, 1); put(0xc, ~0u); put(0x10, ~0u); put(0x14, ~0u);
+        put(0x18, Net(r.next)); put(0x1c, r.kind); put(0x20, 2);
+        put(0x24, 0); put(0x28, Net(r.mask)); put(0x2c, ~0u);
+    }
     else if (entity == 0x301 && !instance && klass == 0x200 && id == 0x101)
     {
         // IPRouteEntry, 30h bytes, one per entry of IpRoutes.
