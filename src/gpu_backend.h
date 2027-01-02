@@ -321,8 +321,21 @@ struct GlideState
 struct Preferences
 {
     unsigned anisotropy = 0;       // 2 to 16; 0: as the program asks
+    float lod_bias = 0.0f;         // -2.0 to +2.0; added to mipmap LOD bias
     bool fixed_function = false;   // no pixel and vertex shaders
     bool frame_rate = false;       // the host shows the frame rate in its title
+    float gamma = 1.0f;            // 0.5 to 2.0; master gamma (1.0 = normal)
+    float contrast = 1.0f;         // 0.75 to 1.5; contrast (1.0 = normal)
+    int vsync = -1;                // -1: default/app, 0: off, 1: on
+    bool d3d_no_tnl = false;       // hide hardware T&L from D3D caps
+    bool d3d_no_dxt = false;       // hide DXT1-DXT5 compressed textures
+    bool d3d_no_bump = false;      // hide EMBM bump mapping (e.g. Descent 3)
+    unsigned glide_max_fps = 0;    // 0: uncapped, or 60/75/85
+    unsigned glide_lfb_mode = 0;   // 0: full, 1: no aux, 2: write-only
+    bool gl_no_minigl = false;     // hide 3DFXVGL / MiniGL
+    bool trace_glide = false;      // NEO98_TRACE_GLIDE
+    bool trace_d3d = false;        // NEO98_TRACE_D3D
+    bool trace_ddhal = false;      // NEO98_TRACE_DDHAL_TARGET
 };
 inline Preferences preferences;
 // The anisotropy of a Direct3D sampler with the filters D3DTSS_MAGFILTER,

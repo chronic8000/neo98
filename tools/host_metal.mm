@@ -2026,7 +2026,7 @@ class MetalBackend final : public Gpu::Backend
             const float w = float(t.width > 0 ? t.width : 1), h = float(t.height > 0 ? t.height : 1);
             fu.tex_scale[i][0] = (w >= h ? 1.0f : h / w) / 256.0f;
             fu.tex_scale[i][1] = (h >= w ? 1.0f : w / h) / 256.0f;
-            fu.tex_scale[i][2] = t.lod_bias;
+            fu.tex_scale[i][2] = t.lod_bias + Gpu::preferences.lod_bias;
             fu.tex_scale[i][3] = g.scale > 1.0f ? std::log2(g.scale) : 0.0f;
             fu.detail[i][0] = float(t.detail_bias);
             fu.detail[i][1] = float(t.detail_scale);

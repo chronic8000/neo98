@@ -546,7 +546,7 @@ bool Application::HalCreateDriverObject()
     unsigned count = 0;
     Modes::Table(count);
     h.mode_count = count;
-    h.texture_formats = TextureFormatCount - (gpu_backend->CompressedTextures() ? 0 : CompressedFormatCount);
+    h.texture_formats = TextureFormatCount - ((gpu_backend->CompressedTextures() && !Gpu::preferences.d3d_no_dxt) ? 0 : CompressedFormatCount);
     const unsigned sizes[] = {H::Info::Size, H::DriverCallbacks::Size, H::SurfaceCallbacks::Size,
                               H::PaletteCallbacks::Size, H::Misc2Callbacks::Size, H::D3DCallbacks3::Size,
                               H::D3DCallbacks::Size, H::GlobalDriverData::Size, H::ExtendedCaps::Size,
@@ -671,7 +671,8 @@ bool Application::HalCreateDriverObject()
         unsigned neo = Registry::Missing;
         bool created = false;
         const Registry::Value *value = nullptr;
-        h.bump_mapping = !(!store.Open(store.roots[2], "Software\\NEO98", false, neo, created) &&
+        h.bump_mapping = !Gpu::preferences.d3d_no_bump &&
+                         !(!store.Open(store.roots[2], "Software\\NEO98", false, neo, created) &&
                            !store.Query(neo, "BumpMapping", value) && value && value->data && value->size &&
                            ((value->type == 1 && value->data[0] == '0') ||
                             ((value->type == 3 || value->type == 4) && !value->data[0])));
@@ -702,7 +703,7 @@ bool Application::HalCreateDriverObject()
         Write32(d + H::DeviceDesc::Flags, H::DeviceDesc::AllFields);
         Write32(d + H::DeviceDesc::ColorModel, H::DeviceDesc::ColorRGB);
         Write32(d + H::DeviceDesc::DevCaps, H::DeviceDesc::DevCapsValue |
-                                                (gpu_backend->TransformAndLight() ? H::DeviceDesc::HwTransformAndLight : 0));
+                                                ((gpu_backend->TransformAndLight() && !Gpu::preferences.d3d_no_tnl) ? H::DeviceDesc::HwTransformAndLight : 0));
         // D3DTRANSFORMCAPS: the GPU clips.
         Write32(d + H::DeviceDesc::TransformCaps, 8);
         Write32(d + H::DeviceDesc::TransformCaps + 4, H::DeviceDesc::TransformClip);
@@ -909,7 +910,7 @@ bool Application::HalRefreshInfo()
     Write32(i + H::Info::ModeIndex, mode_index);
     // The FourCC codes, a far pointer like the mode list (DDRAW 0x1cc54 maps
     // lpdwFourCC with MapSLFix); their count is in the DDCORECAPS.
-    const bool compressed = gpu_backend->CompressedTextures();
+    const bool compressed = gpu_backend->CompressedTextures() && !Gpu::preferences.d3d_no_dxt;
     Write32(i + H::Info::FourCC, compressed ? h.far_fourcc : 0);
     Write32(c + H::Caps::NumFourCC, compressed ? CompressedFormatCount : 0);
     Write32(i + H::Info::ModeCount, h.mode_count);
@@ -1927,7 +1928,7 @@ unsigned Application::HalRegisterShadow(unsigned lcl, unsigned local, unsigned d
             }
         }
     }
-    if (log && (trace_calls || getenv("NEO98_TRACE_DDHAL_TARGET")))
+    if (log && (trace_calls || Gpu::preferences.trace_ddhal || getenv("NEO98_TRACE_DDHAL_TARGET")))
     {
         char text[160];
         snprintf(text, sizeof text, "DDHAL shadow handle=%u lcl=%08x copy=%08x caps=%08x vidmem=%08x size=%u attached=%u", handle, lcl, copy_lcl,
@@ -1972,7 +1973,7 @@ void Application::HalEvictHandles(const HalKeep *list, unsigned count)
         }
         if (stale)
         {
-            if (log && (trace_calls || getenv("NEO98_TRACE_DDHAL_TARGET")))
+            if (log && (trace_calls || Gpu::preferences.trace_ddhal || getenv("NEO98_TRACE_DDHAL_TARGET")))
             {
                 char text[96];
                 snprintf(text, sizeof text, "DDHAL handle %u given anew, record of %08x forgotten", handle, r.lcl);
@@ -2213,7 +2214,7 @@ unsigned Application::HalCanCreateSurface(unsigned data)
         User::ScreenMode(width, height, depth);
         if (!DriverFormat(FormatOf(pf), depth, gpu_backend->CompressedTextures())) result = H::DDERR_INVALIDPIXELFORMAT;
     }
-    if (log && (trace_calls || getenv("NEO98_TRACE_D3D")) && desc)
+    if (log && (trace_calls || Gpu::preferences.trace_d3d || getenv("NEO98_TRACE_D3D")) && desc)
     {
         char text[160];
         snprintf(text, sizeof text, "DDHAL CanCreateSurface caps=%08x different=%u result=%08x", Read32(desc + D::DescCaps),
@@ -2287,7 +2288,7 @@ unsigned Application::HalCreateSurface(unsigned data)
         Write32(gbl + H::SurfaceGlobal::BlockSizeX, allocation(pitch * h * (slices ? slices : 1)));
         Write32(gbl + H::SurfaceGlobal::BlockSizeY, 1);
         Write32(gbl + H::SurfaceGlobal::VidMem, D::PleaseAllocBlockSize);
-        if (log && (trace_calls || getenv("NEO98_TRACE_D3D")))
+        if (log && (trace_calls || Gpu::preferences.trace_d3d || getenv("NEO98_TRACE_D3D")))
         {
             char text[160];
             snprintf(text, sizeof text, "DDHAL CreateSurface lcl=%08x caps=%08x %ux%u bits=%u pitch=%u", lcl, caps, w, h, bits, pitch);
@@ -3251,7 +3252,7 @@ unsigned Application::HalContextCreate(unsigned data)
     Write32(data + H::Data::ContextHandle, c.handle);
     Write32(data + H::Data::ContextResult, H::DD_OK);
     DriverTrace("DDHAL ContextCreate", c.handle);
-    if (log && (trace_calls || getenv("NEO98_TRACE_DDHAL_TARGET")))
+    if (log && (trace_calls || Gpu::preferences.trace_ddhal || getenv("NEO98_TRACE_DDHAL_TARGET")))
     {
         char text[400];
         snprintf(text, sizeof text, "DDHAL ContextCreate handle=%u target=%08x z=%08x pid=%08x local=%08x",
@@ -3289,7 +3290,7 @@ bool Application::HalBeginBatch(HalContext &c)
     const bool view = HalSurfaceView(c.target, target);
     if (!view || target.depth)
     {
-        if (log && getenv("NEO98_TRACE_DDHAL_TARGET"))
+        if (log && (Gpu::preferences.trace_ddhal || getenv("NEO98_TRACE_DDHAL_TARGET")))
         {
             char text[256];
             snprintf(text, sizeof text, "DDHAL target rejected context=%u lcl=%08x view=%d depth=%d size=%dx%d pitch=%d bpp=%u bits=%p",
@@ -3300,7 +3301,7 @@ bool Application::HalBeginBatch(HalContext &c)
     }
     const bool has_z = c.z && HalSurfaceView(c.z, z) && z.depth;
     const bool begun = gpu_backend->Begin(target, has_z ? &z : nullptr);
-    if (!begun && log && getenv("NEO98_TRACE_DDHAL_TARGET"))
+    if (!begun && log && (Gpu::preferences.trace_ddhal || getenv("NEO98_TRACE_DDHAL_TARGET")))
     {
         char text[256];
         snprintf(text, sizeof text, "DDHAL backend rejected context=%u lcl=%08x size=%dx%d pitch=%d bpp=%u bits=%p z=%d %dx%d",
@@ -4095,7 +4096,7 @@ unsigned Application::HalDrawPrimitives2(unsigned data)
                 if (begun) { gpu_backend->End(); begun = false; }
                 auto *target = HalSurfaceByHandle(dword(at + i * 8), false, c.local);
                 auto *z = HalSurfaceByHandle(dword(at + i * 8 + 4), false, c.local);
-                if (log && (trace_calls || getenv("NEO98_TRACE_DDHAL_TARGET")))
+                if (log && (trace_calls || Gpu::preferences.trace_ddhal || getenv("NEO98_TRACE_DDHAL_TARGET")))
                 {
                     char text[160];
                     snprintf(text, sizeof text, "DDHAL DP2 SetRenderTarget handles=%u,%u lcl=%08x,%08x records=%u", dword(at + i * 8), dword(at + i * 8 + 4),

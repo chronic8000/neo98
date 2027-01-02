@@ -101,9 +101,28 @@ void Application::Load3DSettings()
         return atoi(text);
     };
     const int anisotropy = number("NEO98_ANISOTROPY", 0);
+    const int lod = number("NEO98_LOD_BIAS", 0);
+    const int gamma = number("NEO98_GAMMA", 100);
+    const int contrast = number("NEO98_CONTRAST", 100);
+    const int vsync = number("NEO98_VSYNC", -1);
+    const int max_fps = number("NEO98_GLIDE_MAX_FPS", 0);
+    const int lfb_mode = number("NEO98_GLIDE_LFB_MODE", 0);
     Gpu::preferences.anisotropy = anisotropy >= 2 && anisotropy <= 16 ? unsigned(anisotropy) : 0;
+    Gpu::preferences.lod_bias = lod < -20 ? -2.0f : lod > 20 ? 2.0f : float(lod) / 10.0f;
     Gpu::preferences.fixed_function = number("NEO98_FIXED_FUNCTION", 0) > 0;
     Gpu::preferences.frame_rate = number("NEO98_FRAME_RATE", 0) > 0;
+    Gpu::preferences.gamma = gamma < 50 ? 0.5f : gamma > 200 ? 2.0f : float(gamma) / 100.0f;
+    Gpu::preferences.contrast = contrast < 75 ? 0.75f : contrast > 150 ? 1.5f : float(contrast) / 100.0f;
+    Gpu::preferences.vsync = vsync == 0 || vsync == 1 ? vsync : -1;
+    Gpu::preferences.d3d_no_tnl = number("NEO98_D3D_NO_TNL", 0) > 0;
+    Gpu::preferences.d3d_no_dxt = number("NEO98_D3D_NO_DXT", 0) > 0;
+    Gpu::preferences.d3d_no_bump = number("NEO98_D3D_NO_BUMP", 0) > 0;
+    Gpu::preferences.glide_max_fps = max_fps == 60 || max_fps == 75 || max_fps == 85 ? unsigned(max_fps) : 0;
+    Gpu::preferences.glide_lfb_mode = lfb_mode >= 0 && lfb_mode <= 2 ? unsigned(lfb_mode) : 0;
+    Gpu::preferences.gl_no_minigl = number("NEO98_GL_NO_MINIGL", 0) > 0;
+    Gpu::preferences.trace_glide = number("NEO98_TRACE_GLIDE", 0) > 0;
+    Gpu::preferences.trace_d3d = number("NEO98_TRACE_D3D", 0) > 0;
+    Gpu::preferences.trace_ddhal = number("NEO98_TRACE_DDHAL", 0) > 0;
     User::SetScreenBrightness(float(number("NEO98_BRIGHTNESS", 100)) / 100);
 }
 void Application::LoadUserStartSettings()

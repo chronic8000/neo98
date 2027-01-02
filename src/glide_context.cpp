@@ -127,7 +127,7 @@ bool Context::TextureKey::operator<(const TextureKey &o) const
 
 Context::Context(Gpu::Backend &gpu, unsigned owner) : gpu(gpu), owner(owner)
 {
-    trace = getenv("NEO98_TRACE_GLIDE") != nullptr;
+    trace = Gpu::preferences.trace_glide || getenv("NEO98_TRACE_GLIDE") != nullptr;
     for (unsigned t = 0; t < 2; ++t)
     {
         memory[t].assign(Card::TmuBytes, 0);
@@ -883,6 +883,8 @@ unsigned Context::Lock(const unsigned *a, Host &host)
     unsigned mode = a[2];
     const unsigned from = a[3] == 0xff ? origin : (a[3] ? 1 : 0);
     if (!open || type > 1 || lfb[type].locked) return 0;
+    // LFB compatibility override: 1 = refuse aux buffer, 2 = write-only (refuse reads).
+    if (Gpu::preferences.glide_lfb_mode == 2 && type == 0) return 0;
     if (buffer == AuxBufferId) return Unsupported("grLfbLock of the depth buffer", host);
     Buffer *b = BufferOf(buffer);
     if (!b) return 0;

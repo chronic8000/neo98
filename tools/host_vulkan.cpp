@@ -1100,7 +1100,7 @@ class Vulkan final : public Gpu::Backend, private Batch
         info.addressModeU = address(key[0]);
         info.addressModeV = address(key[1]);
         info.addressModeW = address(key[6]);
-        info.mipLodBias = std::clamp(Fixed::Float(key[7]), -properties.limits.maxSamplerLodBias,
+        info.mipLodBias = std::clamp(Fixed::Float(key[7]) + Gpu::preferences.lod_bias, -properties.limits.maxSamplerLodBias,
                                      properties.limits.maxSamplerLodBias);
         info.minLod = key[4] >= 2 ? std::min(float(key[8]), info.maxLod) : 0.0f;
         info.anisotropyEnable = features.samplerAnisotropy && key[5] > 1;
@@ -2927,7 +2927,7 @@ class Vulkan final : public Gpu::Backend, private Batch
             u.tmu_alpha[i][1] = t.alpha_factor;
             u.tmu_alpha[i][3] = t.mipmap != 0;
             const float w = float(std::max(t.width, 1)), h = float(std::max(t.height, 1));
-            u.tex_scale[i] = {{(w >= h ? 1 : h / w) / 256, (h >= w ? 1 : w / h) / 256, t.lod_bias,
+            u.tex_scale[i] = {{(w >= h ? 1 : h / w) / 256, (h >= w ? 1 : w / h) / 256, t.lod_bias + Gpu::preferences.lod_bias,
                                g.scale > 1 ? std::log2(g.scale) : 0}};
             u.detail[i] = {{float(t.detail_bias), float(t.detail_scale), t.detail_max, 0}};
             state.stage[i][13] = t.clamp_s ? 3 : 1;
