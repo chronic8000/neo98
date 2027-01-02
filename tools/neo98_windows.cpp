@@ -415,6 +415,26 @@ bool MapSeamless(const std::map<unsigned, SeamlessWindow> &windows, Uint32 windo
     return false;
 }
 
+unsigned SeamlessGuest(const std::map<unsigned, SeamlessWindow> &windows, Uint32 window_id)
+{
+    for (const auto &entry : windows)
+        if (entry.second.window && SDL_GetWindowID(entry.second.window) == window_id)
+            return entry.first;
+    return 0;
+}
+
+void WakeHostRequests()
+{
+    if (!X86::Application::HostRequestPending())
+        return;
+    unsigned windows[User::WindowCapacity], count = 0;
+    if (!User::WindowSnapshot(0, windows, User::WindowCapacity, count))
+        return;
+    for (unsigned i = 0; i < count; ++i)
+        if (User::IsWindow(windows[i]))
+            User::PostMessage(windows[i], 0, 0, 0);
+}
+
 unsigned UsbModifiers(SDL_Keymod mods, unsigned language)
 {
     unsigned usb = (mods & KMOD_LCTRL ? 1 : 0) | (mods & KMOD_LSHIFT ? 2 : 0) |
@@ -919,13 +939,6 @@ int main(int argc, char **argv)
         fprintf(stderr, "%s\n", SDL_GetError());
         return 1;
     }
-    SetUnhandledExceptionFilter([](EXCEPTION_POINTERS *ep) -> LONG {
-        fprintf(stderr, "NEO98 HOST CRASH code=%08lx addr=%p\n",
-                ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0ul,
-                ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : nullptr);
-        fflush(stderr);
-        return EXCEPTION_EXECUTE_HANDLER;
-    });
     neo98_win_install_menu(window);
     neo98_win_set_menu_checks(window, 0, options.seamless ? 1 : 0, options.fullscreen ? 1 : 0);
     mouse_window = window;
@@ -982,7 +995,8 @@ int main(int argc, char **argv)
     OfferHostClipboard(clip);
 
     const unsigned language = HostKeymap::Language();
-    bool running = true, paused = false, seamless = options.seamless, fullscreen = options.fullscreen;
+    bool running = true, paused = false, paused_by_focus = false, seamless = options.seamless, fullscreen = options.fullscreen;
+    bool host_asked = false;
     bool reboot = false, exitwindows_reboot = false, dos_mode_next = false, dos_mode_end = false;
     unsigned buttons = 0;
     unsigned guest_clip = X86::HostClipboard::Guest().generation;
@@ -1029,6 +1043,7 @@ int main(int argc, char **argv)
                     event.key.keysym.sym == SDLK_m)
                 {
                     paused = !paused;
+                    paused_by_focus = false;
                     X86::Application::PauseMachine(paused);
                     if (paused)
                         MouseRelease("pause");
@@ -1057,6 +1072,20 @@ int main(int argc, char **argv)
             else if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_GAINED)
             {
                 OfferHostClipboard(clip);
+                X86::Application::HostActivation(true);
+                if (seamless)
+                    if (const unsigned h = SeamlessGuest(seamless_windows, event.window.windowID); h && h < 0xffff0000u)
+                        X86::Application::RequestForeground(h);
+            }
+            else if (event.type == SDL_WINDOWEVENT && seamless &&
+                     (event.window.event == SDL_WINDOWEVENT_CLOSE ||
+                      event.window.event == SDL_WINDOWEVENT_MINIMIZED ||
+                      event.window.event == SDL_WINDOWEVENT_RESTORED))
+            {
+                const unsigned h = SeamlessGuest(seamless_windows, event.window.windowID);
+                if (h && h < 0xffff0000u)
+                    User::PostMessage(h, event.window.event == SDL_WINDOWEVENT_CLOSE ? 0x10 : 0x112,
+                                      event.window.event == SDL_WINDOWEVENT_MINIMIZED ? 0xf020 : 0xf120, 0);
             }
             else if (event.type == SDL_MOUSEMOTION)
             {
@@ -1136,11 +1165,32 @@ int main(int argc, char **argv)
                 else
                     MapPointer(window, x, y);
                 session.app->MouseButtons(x, y, buttons);
-                session.app->MouseWheel(event.wheel.y);
+                // SDL reports a notch as ±1. Natural scrolling sets FLIPPED
+                // and reverses the sign; the Linux and macOS hosts undo that.
+                // A sideways notch is WHEEL_DELTA to the right, as there.
+                int dy = event.wheel.y, dx = event.wheel.x;
+                if (event.wheel.direction == SDL_MOUSEWHEEL_FLIPPED)
+                {
+                    dy = -dy;
+                    dx = -dx;
+                }
+                if (dy)
+                    session.app->MouseWheel(dy);
+                if (dx)
+                    session.app->MouseScroll(0, dx * 120, 0);
             }
             else if (event.type == SDL_WINDOWEVENT && event.window.event == SDL_WINDOWEVENT_FOCUS_LOST)
             {
+                User::TouchCancelAll(true);
                 session.app->KeyboardModifiers(0);
+                session.app->MouseButtons(session.app->mouse_x, session.app->mouse_y, 0);
+                buttons = 0;
+                last_mouse_buttons = 0;
+                // Another seamless window of this host may already have the
+                // keyboard. Only leaving every Neo98 window takes the
+                // foreground from the guest.
+                if (!SDL_GetKeyboardFocus())
+                    X86::Application::HostActivation(false);
                 SDL_SetRelativeMouseMode(SDL_FALSE);
                 SDL_SetWindowGrab(window, SDL_FALSE);
                 SDL_ShowCursor(SDL_ENABLE);
@@ -1154,6 +1204,7 @@ int main(int argc, char **argv)
             case NEO98_WIN_QUIT: running = false; break;
             case NEO98_WIN_PAUSE:
                 paused = !paused;
+                paused_by_focus = false;
                 X86::Application::PauseMachine(paused);
                 if (paused)
                     MouseRelease("pause");
@@ -1287,13 +1338,32 @@ int main(int argc, char **argv)
 
         if (options.pause_unfocused)
         {
-            const bool focused = (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
+            const bool focused = seamless ? SDL_GetKeyboardFocus() != nullptr
+                                          : (SDL_GetWindowFlags(window) & SDL_WINDOW_INPUT_FOCUS) != 0;
             if (!focused && !paused)
             {
                 paused = true;
+                paused_by_focus = true;
                 X86::Application::PauseMachine(true);
+                MouseRelease("pause");
+            }
+            else if (focused && paused_by_focus)
+            {
+                paused_by_focus = false;
+                paused = false;
+                X86::Application::PauseMachine(false);
+                MouseCapture("the pause is over");
             }
         }
+
+        // A thread serves what the host asked for when it reads its messages
+        // next. An empty message wakes those that wait, as the Linux and
+        // macOS hosts do; without it a dialog that has the focus again kept
+        // the caption of an inactive one until the next key or motion.
+        const bool asked = X86::Application::HostRequestPending();
+        if (asked && !host_asked)
+            WakeHostRequests();
+        host_asked = asked;
 
         ServeMouseHold(window, paused, seamless);
         if (!paused)
@@ -1488,6 +1558,13 @@ int main(int argc, char **argv)
             last_calls = calls;
             last_call_time = now;
         }
+        static unsigned hang_last_presents = 0;
+        const unsigned cur_hang_presents = X86::Application::SessionPresents();
+        if (cur_hang_presents != hang_last_presents)
+        {
+            hang_last_presents = cur_hang_presents;
+            last_call_time = now;
+        }
         else if (vulkan_desktop && User::ScanoutBits() && !paused)
         {
             // Active 3D frames render through Vulkan even between guest API ticks; avoid false "(not responding)".
@@ -1540,7 +1617,14 @@ int main(int argc, char **argv)
             SDL_SetWindowTitle(window, "Neo98 Windows ARM64");
             fps_title_active = false;
         }
-        SDL_Delay(paused ? 10 : 1);
+        static const bool env_uncapped = []() {
+            const char *v = getenv("NEO98_VSYNC");
+            return (v && atoi(v) == 0) || getenv("NEO98_UNCAPPED") != nullptr;
+        }();
+        if (paused)
+            SDL_Delay(10);
+        else if (!env_uncapped)
+            SDL_Delay(1);
     }
 
     if (X86::Application::DosModeBoot() && !reboot &&

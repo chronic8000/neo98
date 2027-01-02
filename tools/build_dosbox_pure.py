@@ -1069,13 +1069,6 @@ JIT_HELPERS = '''
 static inline void dyn_mem_write(void) { pthread_jit_write_protect_np(0); }
 static inline void dyn_mem_execute(void) { pthread_jit_write_protect_np(1); }
 static inline void dyn_cache_invalidate(const void *start, size_t size) { sys_icache_invalidate(const_cast<void *>(start), size); }
-#elif defined(_WIN32)
-#include <windows.h>
-static inline void dyn_mem_write(void) {}
-static inline void dyn_mem_execute(void) {}
-static inline void dyn_cache_invalidate(const void *start, size_t size) {
-    FlushInstructionCache(GetCurrentProcess(), start, size);
-}
 #else
 #if defined(__linux__)
 // Pages from mmap: 4 KiB inside a block of malloc cannot be made executable
@@ -1091,6 +1084,18 @@ static inline void dyn_mem_execute(void) {}
 static inline void dyn_cache_invalidate(const void *start, size_t size) { __builtin___clear_cache((char *)start, (char *)start + size); }
 #endif
 '''
+if sys.platform == 'win32':
+    JIT_HELPERS = JIT_HELPERS.replace(
+        'static inline void dyn_cache_invalidate(const void *start, size_t size) { sys_icache_invalidate(const_cast<void *>(start), size); }\n#else',
+        'static inline void dyn_cache_invalidate(const void *start, size_t size) { sys_icache_invalidate(const_cast<void *>(start), size); }\n'
+        '#elif defined(_WIN32)\n'
+        '#include <windows.h>\n'
+        'static inline void dyn_mem_write(void) {}\n'
+        'static inline void dyn_mem_execute(void) {}\n'
+        'static inline void dyn_cache_invalidate(const void *start, size_t size) {\n'
+        '    FlushInstructionCache(GetCurrentProcess(), start, size);\n'
+        '}\n#else',
+        1)
 
 
 def patch_dyn_cache(text):
@@ -1178,17 +1183,18 @@ def patch_decoder(text):
 def patch_armv8(text):
     """The instruction cache after each block through the call of macOS; the
     DC CIVAC/IC IVAU loop of the backend is written for Linux."""
+    guard = '#if defined(DBP_NEO98_MAP_JIT) || defined(_WIN32)' if sys.platform == 'win32' else '#if defined(DBP_NEO98_MAP_JIT)'
     return replace_once(text, '''static void cache_block_closing(const Bit8u* block_start,Bitu block_size) {
 	//flush cache
 	cache_flush((char *)block_start, (char *)(block_start+block_size));
-}''', '''static void cache_block_closing(const Bit8u* block_start,Bitu block_size) {
+}''', f'''static void cache_block_closing(const Bit8u* block_start,Bitu block_size) {{
 	//flush cache
-#if defined(DBP_NEO98_MAP_JIT) || defined(_WIN32)
+{guard}
 	dyn_cache_invalidate(block_start, block_size); // NEO98
 #else
 	cache_flush((char *)block_start, (char *)(block_start+block_size));
 #endif
-}''')
+}}''')
 
 
 def patch_voodoo(text):

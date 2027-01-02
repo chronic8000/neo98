@@ -131,6 +131,7 @@ class Vulkan final : public Gpu::Backend, private Batch
     Image cpu_image;
     Buffer cpu_pixels;
     int cpu_width = 0, cpu_height = 0;
+    float color_gamma = 1.0f, color_brightness = 0.0f, color_contrast = 1.0f;
     unsigned family = 0;
     VkCommandPool pool = VK_NULL_HANDLE;
     // The batches in front of the one this object is itself; the GPU gets to
@@ -446,18 +447,22 @@ class Vulkan final : public Gpu::Backend, private Batch
         if (!batch.pending)
             return !failed;
         RenderProfile::Scope profile(RenderProfile::GpuWait);
-        const VkResult wait_result = vkWaitForFences(device, 1, &batch.fence, VK_TRUE, 5000000000ull);
-        if (wait_result == VK_TIMEOUT)
+        // A GPU that hangs is reset by its driver within about ten seconds,
+        // and the wait then ends with a lost device. Where nobody resets it,
+        // the wait ends after half a minute; one that is only slow, such as a
+        // processor that draws, is waited for.
+        VkResult result = VK_TIMEOUT;
+        for (unsigned seconds = 5; seconds <= 30 && result == VK_TIMEOUT; seconds += 5)
         {
-            char msg[128];
-            snprintf(msg, sizeof msg, "fence wait timeout (5s) submitted=%llu draws=%llu", submitted, draw_count);
-            LogLine(msg);
-            fprintf(stderr, "NEO98 Vulkan: %s\n", msg);
-            fflush(stderr);
-            failed = true;
-            return false;
+            result = vkWaitForFences(device, 1, &batch.fence, VK_TRUE, 5000000000ull);
+            if (result != VK_TIMEOUT)
+                break;
+            fprintf(stderr, "NEO98 Vulkan: the GPU has not finished after %u s, submitted=%llu draws=%llu\n", seconds,
+                    (unsigned long long)submitted, (unsigned long long)draw_count);
         }
-        if (!Good(wait_result, "fence wait"))
+        if (result == VK_TIMEOUT)
+            result = VK_ERROR_DEVICE_LOST;
+        if (!Good(result, "fence wait"))
             return false;
         batch.pending = false;
         return true;
@@ -1124,13 +1129,16 @@ class Vulkan final : public Gpu::Backend, private Batch
         info.magFilter = key[2] >= 2 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         info.minFilter = key[3] >= 2 ? VK_FILTER_LINEAR : VK_FILTER_NEAREST;
         info.mipmapMode = key[4] == 3 ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-        info.maxLod = key[4] >= 2 ? 12.0f : 0.0f;
+        // Without mip levels a little above zero, which still is level 0: a
+        // maximum of zero makes every texture a magnified one for Vulkan, and
+        // the filter for smaller ones was never used.
+        info.maxLod = key[4] >= 2 ? 12.0f : 0.25f;
         info.addressModeU = address(key[0]);
         info.addressModeV = address(key[1]);
         info.addressModeW = address(key[6]);
         info.mipLodBias = std::clamp(Fixed::Float(key[7]), -properties.limits.maxSamplerLodBias,
                                      properties.limits.maxSamplerLodBias);
-        info.minLod = std::min(float(key[8]), info.maxLod);
+        info.minLod = key[4] >= 2 ? std::min(float(key[8]), info.maxLod) : 0.0f;
         info.anisotropyEnable = features.samplerAnisotropy && key[5] > 1;
         info.maxAnisotropy = std::clamp(float(key[5]), 1.0f, properties.limits.maxSamplerAnisotropy);
         VkSampler result = VK_NULL_HANDLE;
@@ -1899,6 +1907,12 @@ class Vulkan final : public Gpu::Backend, private Batch
     bool VertexShaders() const override
     {
         return !Gpu::preferences.fixed_function && !getenv("NEO98_D3D_NO_VERTEX_SHADERS") && Program::Available();
+    }
+    void SetColorAdjustment(float gamma, float brightness, float contrast) override
+    {
+        color_gamma = std::clamp(gamma, 0.5f, 2.5f);
+        color_brightness = std::clamp(brightness, -0.5f, 0.5f);
+        color_contrast = std::clamp(contrast, 0.5f, 2.0f);
     }
     bool Glide() const override { return !getenv("NEO98_NO_GLIDE"); }
     bool Begin(const Gpu::Surface &surface, const Gpu::Surface *z) override
@@ -2802,7 +2816,9 @@ class Vulkan final : public Gpu::Backend, private Batch
         vkCmdCopyBufferToImage(command, cpu_pixels.buffer, cpu_image.image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
         Barrier(cpu_image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
                 VK_IMAGE_ASPECT_COLOR_BIT);
-        unsigned maximum[8] = {255, 255, 255, 0, unsigned(src_w), unsigned(src_h), 0, 0};
+        unsigned maximum[12] = {255, 255, 255, 0, unsigned(src_w), unsigned(src_h), 0, 0, 0, 0, 0, 0};
+        const float color_adj[4] = {color_gamma, color_brightness, color_contrast, 0.0f};
+        memcpy(maximum + 8, color_adj, sizeof color_adj);
         desktop->Record(command, cpu_image.view, src_w, src_h, maximum);
         const bool ok = FinishCommand(desktop->Available(), desktop->Finished()) && desktop->Present();
         restore();
@@ -2877,8 +2893,10 @@ class Vulkan final : public Gpu::Backend, private Batch
         const auto &s = cached ? spare.surface : target;
         auto &image = cached ? spare.image : color;
         Barrier(image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_ASPECT_COLOR_BIT);
-        unsigned maximum[] = {255, 255, 255, 0, unsigned(canvas_width ? canvas_width : s.width),
-                              unsigned(canvas_height ? canvas_height : s.height), 0, 0};
+        unsigned maximum[12] = {255, 255, 255, 0, unsigned(canvas_width ? canvas_width : s.width),
+                                unsigned(canvas_height ? canvas_height : s.height), 0, 0, 0, 0, 0, 0};
+        const float color_adj[4] = {color_gamma, color_brightness, color_contrast, 0.0f};
+        memcpy(maximum + 8, color_adj, sizeof color_adj);
         // A dithered picture shows the colours the dither stands for, as the
         // CPU image does (FullColor); others the steps of the guest's pixels.
         if (s.bit_count == 16 && !Dithers(s, cached ? spare.dither : dither)) maximum[0] = maximum[1] = maximum[2] = 31;
