@@ -115,7 +115,39 @@ int main()
         XDestroyImage(image);
     }
     for (const auto &p : pictures) gpu->Release(p.bits, 256 * 1024);
+    // Identity colour adjustment keeps a mid-tone; a later SetColorAdjustment
+    // reaches the present shader. Defaults must not read past the push block.
+    {
+        std::vector<unsigned char> memory(256 * 256 * 4, 0);
+        Gpu::Surface surface;
+        surface.bits = memory.data(); surface.width = surface.height = 256;
+        surface.bit_count = 32; surface.pitch = 1024;
+        surface.r_mask = 0xff0000; surface.g_mask = 0xff00; surface.b_mask = 0xff;
+        Gpu::State state; state.viewport_width = state.viewport_height = 256;
+        assert(gpu->Begin(surface, nullptr));
+        gpu->Clear(1, 0xff2850a0, 1, 0, nullptr, 0, state);
+        gpu->End();
+        gpu->SetColorAdjustment(1.0f, 0.0f, 1.0f);
+        assert(HostVulkan::Present(memory.data(), 256, 256));
+        std::this_thread::sleep_for(std::chrono::milliseconds(40)); XSync(display, False);
+        XImage *image = XGetImage(display, window, 0, 0, 256, 256, AllPlanes, ZPixmap); assert(image);
+        const auto identity = XGetPixel(image, 128, 128) & 0xffffff;
+        if (identity != 0x2850a0) fprintf(stderr, "identity colour got=%06lx expected=2850a0\n", identity);
+        assert(identity == 0x2850a0);
+        XDestroyImage(image);
+        gpu->SetColorAdjustment(1.0f, 0.0f, 2.0f);
+        assert(HostVulkan::Present(memory.data(), 256, 256));
+        std::this_thread::sleep_for(std::chrono::milliseconds(40)); XSync(display, False);
+        image = XGetImage(display, window, 0, 0, 256, 256, AllPlanes, ZPixmap); assert(image);
+        const auto adjusted = XGetPixel(image, 128, 128) & 0xffffff;
+        if (adjusted == identity) fprintf(stderr, "contrast left the mid-tone unchanged: %06lx\n", adjusted);
+        assert(adjusted != identity);
+        XDestroyImage(image);
+        gpu->SetColorAdjustment(1.0f, 0.0f, 1.0f);
+        gpu->Sync(surface, true);
+        gpu->Release(surface.bits, memory.size());
+    }
     HostVulkan::Detach();
     XDestroyWindow(display, window); XCloseDisplay(display);
-    puts("VULKAN PRESENT PASS: exact RGB555/RGB888 pixels, no presentation readback, resize, CPU lock, flip chain, detach");
+    puts("VULKAN PRESENT PASS: exact RGB555/RGB888 pixels, no presentation readback, resize, CPU lock, flip chain, colour adjustment, detach");
 }
