@@ -513,8 +513,17 @@ unsigned Application::LoadModule(const char *input, unsigned parent)
         // owns it: a system module of the 16-bit side never gets here, because
         // its imports resolve to native gates, so what arrives is a 16-bit DLL
         // a program ships with, and it runs as the original code it is.
+        // A 32-bit process cannot load an NE DLL through LoadLibraryA (Win98
+        // returns NULL with ERROR_BAD_EXE_FORMAT); callers such as RUNDLL32.EXE
+        // rely on that failure to fall back to LoadLibrary16 / GetProcAddress16.
         if (Win98Ne::IsImage(data, size))
         {
+            if (!Win16Process())
+            {
+                delete[] data;
+                last_error = 193;
+                return Missing;
+            }
             unsigned error = 0;
             const unsigned handle = Win16LoadLibrary(path, data, size, error);
             delete[] data;
