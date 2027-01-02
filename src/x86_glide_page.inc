@@ -329,7 +329,7 @@ std::vector<unsigned char> ModalColorTemplate()
 }
 std::vector<unsigned char> ModalDiagTemplate()
 {
-    TemplateWriter t = ModalHead("Diagnostics & Tracing", 248, 150, 11);
+    TemplateWriter t = ModalHead("Diagnostics & Tracing", 248, 150, 10);
     t.Item(GroupBox, 7, 7, 234, 114, 0xffff, Button, "3D tracing and telemetry");
     t.Item(CheckBox, 16, 22, 214, 10, IdTraceGlide, Button, "Trace 3dfx &Glide calls (NEO98_TRACE_GLIDE)");
     t.Item(CheckBox, 16, 37, 214, 10, IdTraceD3d, Button, "Trace &Direct3D calls (NEO98_TRACE_D3D)");
@@ -344,7 +344,7 @@ std::vector<unsigned char> ModalDiagTemplate()
 }
 std::vector<unsigned char> ModalProfilesTemplate()
 {
-    TemplateWriter t = ModalHead("Game Profiles", 252, 186, 17);
+    TemplateWriter t = ModalHead("Game Profiles", 252, 186, 21);
     t.Item(GroupBox, 7, 7, 238, 52, 0xffff, Button, "Executable profile (HKLM\\Software\\NEO98\\Profiles)");
     t.Item(0x0, 16, 22, 46, 8, 0xffff, Static, "&EXE name:");
     t.Item(0x00810080u | 0x00010000u /* WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL */, 64, 20, 116, 13, IdProfExe, Edit, "");
