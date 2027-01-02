@@ -63,12 +63,14 @@ enum : unsigned
     ModalOpenGl = 3,
     ModalColor = 4,
     ModalDiag = 5,
+    ModalProfiles = 6,
 };
 
 // Control IDs shared across the property pages and modal sub-dialogs.
 constexpr unsigned IdBanner = 108, IdBackend = 109,
                    IdFilter = 103, IdLodBias = 110, IdVsync = 111, IdFrameRate = 106,
                    IdBtnGlide = 120, IdBtnD3d = 121, IdBtnOpenGl = 122, IdBtnDiag = 123, IdBtnColor = 124,
+                   IdBtnProfiles = 126,
                    IdColorSummary = 125, IdDefaults = 107,
                    // 3D Info tab
                    IdInfoCard = 201, IdInfo = 202, IdCopyInfo = 203,
@@ -83,7 +85,11 @@ constexpr unsigned IdBanner = 108, IdBackend = 109,
                    // Color modal
                    IdGamma = 340, IdBrightness = 105, IdContrast = 341,
                    // Diagnostics modal
-                   IdTraceGlide = 350, IdTraceD3d = 351, IdTraceDdhal = 352, IdDiagFps = 353;
+                   IdTraceGlide = 350, IdTraceD3d = 351, IdTraceDdhal = 352, IdDiagFps = 353,
+                   // Game Profiles modal
+                   IdProfExe = 360, IdProfAdd = 361, IdProfList = 362, IdProfRemove = 363,
+                   IdProfAniso = 364, IdProfShaders = 365, IdProfVsync = 366, IdProfScale = 367,
+                   IdProfNoBump = 368, IdProfNoTnl = 369, IdProfNoDxt = 370, IdProfSave = 371;
 
 constexpr unsigned WmInitDialog = 0x0110, WmCommand = 0x0111, WmNotify = 0x004e, WmDrawItem = 0x002b;
 constexpr unsigned CbAddString = 0x143, CbGetCurSel = 0x147, CbSetCurSel = 0x14e;
@@ -191,7 +197,7 @@ TemplateWriter ModalHead(const char *caption, unsigned cx, unsigned cy, unsigned
     t.Text("MS Sans Serif");
     return t;
 }
-constexpr unsigned Button = 0x80, Static = 0x82, Combo = 0x85;
+constexpr unsigned Button = 0x80, Edit = 0x81, Static = 0x82, Combo = 0x85;
 constexpr unsigned GroupBox = 0x7, OwnerDraw = 0xd /* SS_OWNERDRAW */, List = 0x00210003u /* CBS_DROPDOWNLIST | WS_VSCROLL | WS_TABSTOP */,
                    CheckBox = 0x00010003u /* BS_AUTOCHECKBOX | WS_TABSTOP */, PushButton = 0x00010000u, DefPushButton = 0x00010001u;
 
@@ -215,7 +221,8 @@ std::vector<unsigned char> GlidePageTemplate()
     t.Item(PushButton, 126, 149, 104, 15, IdBtnDiag, Button, "Diag&nostics...");
     t.Item(PushButton, 16, 168, 64, 14, IdBtnColor, Button, "&Color...");
     t.Item(0x80, 86, 171, 144, 10, IdColorSummary, Static, "");
-    t.Item(0x0, 7, 195, 162, 10, 0xffff, Static, "Per-API changes apply to next launch.");
+    t.Item(PushButton, 7, 192, 76, 14, IdBtnProfiles, Button, "Game &Profiles...");
+    t.Item(0x0, 88, 195, 82, 10, 0xffff, Static, "API opts: next launch.");
     t.Item(PushButton, 175, 192, 64, 14, IdDefaults, Button, "&Defaults");
     return t.bytes;
 }
@@ -305,6 +312,32 @@ std::vector<unsigned char> ModalDiagTemplate()
     t.Item(PushButton, 7, 110, 56, 14, IdModalDefaults, Button, "&Defaults");
     t.Item(DefPushButton, 117, 110, 56, 14, IdOk, Button, "OK");
     t.Item(PushButton, 177, 110, 56, 14, IdCancel, Button, "Cancel");
+    return t.bytes;
+}
+std::vector<unsigned char> ModalProfilesTemplate()
+{
+    TemplateWriter t = ModalHead("Game Profiles", 252, 186, 17);
+    t.Item(GroupBox, 7, 7, 238, 52, 0xffff, Button, "Executable profile (HKLM\\Software\\NEO98\\Profiles)");
+    t.Item(0x0, 16, 22, 46, 8, 0xffff, Static, "&EXE name:");
+    t.Item(0x00810080u | 0x00010000u /* WS_BORDER | WS_TABSTOP | ES_AUTOHSCROLL */, 64, 20, 116, 13, IdProfExe, Edit, "");
+    t.Item(PushButton, 186, 19, 50, 14, IdProfAdd, Button, "&Add");
+    t.Item(0x0, 16, 40, 46, 8, 0xffff, Static, "&Saved:");
+    t.Item(List, 64, 38, 116, 90, IdProfList, Combo, "");
+    t.Item(PushButton, 186, 38, 50, 14, IdProfRemove, Button, "&Remove");
+    t.Item(GroupBox, 7, 63, 238, 96, 0xffff, Button, "Per-game overrides");
+    t.Item(0x0, 16, 78, 58, 8, 0xffff, Static, "A&nisotropy:");
+    t.Item(List, 76, 76, 158, 80, IdProfAniso, Combo, "");
+    t.Item(0x0, 16, 95, 58, 8, 0xffff, Static, "S&haders:");
+    t.Item(List, 76, 93, 158, 60, IdProfShaders, Combo, "");
+    t.Item(0x0, 16, 112, 58, 8, 0xffff, Static, "&V-Sync:");
+    t.Item(List, 76, 110, 158, 60, IdProfVsync, Combo, "");
+    t.Item(0x0, 16, 129, 58, 8, 0xffff, Static, "Glide s&cale:");
+    t.Item(List, 76, 127, 158, 80, IdProfScale, Combo, "");
+    t.Item(CheckBox, 16, 144, 72, 10, IdProfNoBump, Button, "No &BumpMap");
+    t.Item(CheckBox, 92, 144, 68, 10, IdProfNoTnl, Button, "No HW &T&&L");
+    t.Item(CheckBox, 164, 144, 68, 10, IdProfNoDxt, Button, "No &DXT");
+    t.Item(DefPushButton, 129, 165, 56, 14, IdProfSave, Button, "&Save");
+    t.Item(PushButton, 189, 165, 56, 14, IdCancel, Button, "&Close");
     return t.bytes;
 }
 
@@ -756,6 +789,10 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                     changed();
                 }
             }
+            else if (code == 0 && id == IdBtnProfiles)
+            {
+                open_modal(ModalProfiles, ModalProfilesTemplate());
+            }
             else if ((list && code == 1 /* CBN_SELCHANGE */) || (id == IdFrameRate && code == 0))
             {
                 if (id == IdFilter) page_draft.anisotropy = FilterValues[send(item(IdFilter), CbGetCurSel, 0, 0) < 5 ? send(item(IdFilter), CbGetCurSel, 0, 0) : 0];
@@ -850,6 +887,42 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
                 send(item(IdTraceDdhal), BmSetCheck, page_draft.trace_ddhal ? 1 : 0, 0);
                 send(item(IdDiagFps), BmSetCheck, page_draft.frame_rate ? 1 : 0, 0);
             }
+            else if (kind == ModalProfiles)
+            {
+                static const char *const prof_aniso[] = {"Use global", "App default", "2x", "4x", "8x", "16x"};
+                static const char *const prof_shaders[] = {"Use global", "PS 1.4 / VS 1.1", "Fixed-function"};
+                static const char *const prof_vsync[] = {"Use global", "Force On", "Force Off"};
+                static const char *const prof_scale[] = {"Use global", "Auto", "1x", "2x", "3x", "4x"};
+                fill_combo(window, IdProfAniso, prof_aniso, 6, 0);
+                fill_combo(window, IdProfShaders, prof_shaders, 3, 0);
+                fill_combo(window, IdProfVsync, prof_vsync, 3, 0);
+                fill_combo(window, IdProfScale, prof_scale, 6, 0);
+                // Populate saved profile subkeys from HKLM\Software\NEO98\Profiles.
+                Registry::Store &store = Registry::System();
+                unsigned root = Registry::Missing;
+                bool created = false;
+                if (!store.Open(store.roots[2], "Software\\NEO98\\Profiles", false, root, created))
+                {
+                    const unsigned text = Allocate(80);
+                    if (text)
+                    {
+                        const unsigned list = item(IdProfList);
+                        for (unsigned i = 0; i < 64; ++i)
+                        {
+                            unsigned subnode = Registry::Missing;
+                            if (store.EnumKey(root, i, subnode)) break;
+                            char full[192] = {};
+                            if (!store.Path(subnode, full, sizeof full)) continue;
+                            const char *slash = strrchr(full, '\\');
+                            const char *leaf = slash ? slash + 1 : full;
+                            PutString(text, leaf);
+                            send(list, CbAddString, 0, text);
+                        }
+                        Free(text);
+                        send(list, CbSetCurSel, 0, 0);
+                    }
+                }
+            }
             return 1;
         }
         if (message == WmCommand)
@@ -857,6 +930,101 @@ unsigned Application::GlidePageApi(unsigned entry, const unsigned *a)
             const unsigned id = wp & 0xffff, code = wp >> 16;
             if (code != 0) return 0;
             if (id == IdCancel) return end(IdCancel);
+            if (active_modal == ModalProfiles)
+            {
+                const unsigned text = Allocate(256);
+                if (!text) return 1;
+                char exe[64] = {};
+                auto read_exe = [&] {
+                    const unsigned args[] = {item(IdProfExe), text, 63};
+                    if (Api("GetWindowTextA", args))
+                        Read(text, exe, sizeof exe - 1);
+                    exe[sizeof exe - 1] = 0;
+                };
+                if (id == IdProfAdd)
+                {
+                    read_exe();
+                    if (exe[0])
+                    {
+                        PutString(text, exe);
+                        const unsigned idx = send(item(IdProfList), CbAddString, 0, text);
+                        send(item(IdProfList), CbSetCurSel, idx, 0);
+                    }
+                }
+                else if (id == IdProfRemove)
+                {
+                    const unsigned list = item(IdProfList);
+                    const unsigned sel = send(list, CbGetCurSel, 0, 0);
+                    if (sel != ~0u)
+                    {
+                        const unsigned get_args[] = {list, 0x148 /* CB_GETLBTEXT */, sel, text};
+                        Api("SendMessageA", get_args);
+                        Read(text, exe, sizeof exe - 1);
+                        char path[160];
+                        snprintf(path, sizeof path, "Software\\NEO98\\Profiles\\%s", exe);
+                        PutString(text, path);
+                        const unsigned del_args[] = {0x80000002u, text};
+                        Api("RegDeleteKeyA", del_args);
+                        const unsigned rem_args[] = {list, 0x144 /* CB_DELETESTRING */, sel, 0};
+                        Api("SendMessageA", rem_args);
+                    }
+                }
+                else if (id == IdProfSave)
+                {
+                    read_exe();
+                    if (!exe[0])
+                    {
+                        const unsigned list = item(IdProfList);
+                        const unsigned sel = send(list, CbGetCurSel, 0, 0);
+                        if (sel != ~0u)
+                        {
+                            const unsigned get_args[] = {list, 0x148 /* CB_GETLBTEXT */, sel, text};
+                            Api("SendMessageA", get_args);
+                            Read(text, exe, sizeof exe - 1);
+                        }
+                    }
+                    if (exe[0])
+                    {
+                        char path[160];
+                        snprintf(path, sizeof path, "Software\\NEO98\\Profiles\\%s", exe);
+                        PutString(text, path);
+                        const unsigned create[] = {0x80000002u, text, 0, 0, 0, 0xf003f, 0, text + 200, text + 204};
+                        if (!Api("RegCreateKeyExA", create))
+                        {
+                            const unsigned key = Read32(text + 200);
+                            auto save_int = [&](const char *name, int value) {
+                                char num[16];
+                                snprintf(num, sizeof num, "%d", value);
+                                PutString(text + 160, name);
+                                PutString(text + 180, num);
+                                const unsigned vargs[] = {key, text + 160, 0, 1, text + 180, unsigned(strlen(num) + 1)};
+                                Api("RegSetValueExA", vargs);
+                            };
+                            const unsigned a_sel = choice(IdProfAniso, 6, 0);
+                            static const int a_vals[] = {-1, 0, 2, 4, 8, 16};
+                            const unsigned s_sel = choice(IdProfShaders, 3, 0);
+                            static const int s_vals[] = {-1, 0, 1};
+                            const unsigned v_sel = choice(IdProfVsync, 3, 0);
+                            static const int v_vals[] = {-2, 1, 0};
+                            const unsigned g_sel = choice(IdProfScale, 6, 0);
+                            static const int g_vals[] = {-1, 0, 1, 2, 3, 4};
+                            if (a_vals[a_sel] >= 0) save_int("NEO98_ANISOTROPY", a_vals[a_sel]);
+                            if (s_vals[s_sel] >= 0) save_int("NEO98_FIXED_FUNCTION", s_vals[s_sel]);
+                            if (v_vals[v_sel] >= -1) save_int("NEO98_VSYNC", v_vals[v_sel]);
+                            if (g_vals[g_sel] >= 0) save_int("NEO98_SCALE", g_vals[g_sel]);
+                            save_int("NEO98_D3D_NO_BUMP", ticked(IdProfNoBump));
+                            save_int("NEO98_D3D_NO_TNL", ticked(IdProfNoTnl));
+                            save_int("NEO98_D3D_NO_DXT", ticked(IdProfNoDxt));
+                            const unsigned close[] = {key};
+                            Api("RegCloseKey", close);
+                        }
+                    }
+                    Free(text);
+                    return end(IdOk);
+                }
+                Free(text);
+                return 1;
+            }
             if (id == IdModalDefaults)
             {
                 if (active_modal == ModalGlide)

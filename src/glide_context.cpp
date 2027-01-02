@@ -12,10 +12,12 @@
 #include "glide_clip.h"
 #include "win98_glide_exports.h"
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <thread>
 
 namespace Glide
 {
@@ -343,6 +345,15 @@ void Context::SetGamma(float value, Host &host)
 void Context::Swap(unsigned interval, Host &host)
 {
     EndBatch();
+    if (Gpu::preferences.glide_max_fps > 0)
+    {
+        static std::chrono::steady_clock::time_point last_swap{};
+        const auto period = std::chrono::microseconds(1000000 / Gpu::preferences.glide_max_fps);
+        const auto now = std::chrono::steady_clock::now();
+        if (last_swap.time_since_epoch().count() != 0 && now - last_swap < period)
+            std::this_thread::sleep_until(last_swap + period);
+        last_swap = std::chrono::steady_clock::now();
+    }
     front ^= 1;
     PresentFront(host);
     if (trace)

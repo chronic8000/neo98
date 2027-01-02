@@ -103,6 +103,7 @@ void Application::Load3DSettings()
     const int anisotropy = number("NEO98_ANISOTROPY", 0);
     const int lod = number("NEO98_LOD_BIAS", 0);
     const int gamma = number("NEO98_GAMMA", 100);
+    const int brightness = number("NEO98_BRIGHTNESS", 100);
     const int contrast = number("NEO98_CONTRAST", 100);
     const int vsync = number("NEO98_VSYNC", -1);
     const int max_fps = number("NEO98_GLIDE_MAX_FPS", 0);
@@ -123,7 +124,11 @@ void Application::Load3DSettings()
     Gpu::preferences.trace_glide = number("NEO98_TRACE_GLIDE", 0) > 0;
     Gpu::preferences.trace_d3d = number("NEO98_TRACE_D3D", 0) > 0;
     Gpu::preferences.trace_ddhal = number("NEO98_TRACE_DDHAL", 0) > 0;
-    User::SetScreenBrightness(float(number("NEO98_BRIGHTNESS", 100)) / 100);
+    float combined_gamma = Gpu::preferences.gamma * (float(brightness) / 100.0f);
+    if (combined_gamma < 0.5f) combined_gamma = 0.5f;
+    if (combined_gamma > 3.0f) combined_gamma = 3.0f;
+    User::SetScreenBrightness(combined_gamma);
+    User::SetScreenContrast(Gpu::preferences.contrast);
 }
 void Application::LoadUserStartSettings()
 {

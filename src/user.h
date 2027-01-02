@@ -1004,6 +1004,7 @@ void SetGammaRamp(const unsigned short *ramp);
 // The brightness a person chose for the screen, as a gamma in front of the
 // ramps of the programs; 1 changes nothing.
 void SetScreenBrightness(float gamma);
+void SetScreenContrast(float contrast);
 void GammaRamp(unsigned short *ramp);
 // A host whose GPU shows the application's picture can apply the ramp there:
 // a ramp that is a gamma curve reaches it as that gamma, 1 for the identity.

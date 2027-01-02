@@ -521,6 +521,7 @@ HostGamma host_gamma = nullptr;
 // The gamma of the ramp: 1 for the identity, 0 when it is no gamma curve.
 float gamma_curve = 1;
 float screen_brightness = 1;
+float screen_contrast = 1;
 float GammaCurve()
 {
     const float middle = float(gamma_ramp[128]) / 65535;
@@ -560,8 +561,14 @@ void GammaChanged()
         {
             const unsigned value = gamma_ramp[c * 256 + i];
             if (value >> 8 != i) plain = false;
-            gamma_table[c][i] = screen_brightness == 1 ? (unsigned char)(value >> 8)
-                                                       : (unsigned char)(std::pow(float(value) / 65535, 1 / screen_brightness) * 255 + 0.5f);
+            float normalized = float(value) / 65535.0f;
+            if (screen_brightness != 1.0f) normalized = std::pow(normalized, 1.0f / screen_brightness);
+            if (screen_contrast != 1.0f) normalized = (normalized - 0.5f) * screen_contrast + 0.5f;
+            if (normalized < 0.0f) normalized = 0.0f;
+            if (normalized > 1.0f) normalized = 1.0f;
+            gamma_table[c][i] = (screen_brightness == 1.0f && screen_contrast == 1.0f)
+                                    ? (unsigned char)(value >> 8)
+                                    : (unsigned char)(normalized * 255.0f + 0.5f);
             if (gamma_table[c][i] != i) identity = false;
         }
     gamma_active = !identity;
@@ -583,6 +590,13 @@ void SetScreenBrightness(float gamma)
     // The same value again counts too: a state brings a table of its own.
     GammaDefault();
     screen_brightness = gamma;
+    GammaChanged();
+}
+void SetScreenContrast(float contrast)
+{
+    if (!(contrast >= 0.5f && contrast <= 2.0f) || (contrast == 1.0f && screen_contrast == 1.0f)) return;
+    GammaDefault();
+    screen_contrast = contrast;
     GammaChanged();
 }
 void SetHostGammaProvider(HostGamma provider)
