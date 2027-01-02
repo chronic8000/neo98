@@ -6104,9 +6104,10 @@ bool PeekMessage(Message *out, HWND filter, unsigned minimum, unsigned maximum, 
     // PM_REMOVE) until it answers FALSE, without looking at what came, and
     // ends only at the WM_QUIT it takes next. The quit flag of
     // PostQuitMessage is another matter (below).
+    const bool thread_only = filter == 0xffffffffu;
     for (unsigned hardware = 0; hardware < 2; ++hardware) {
     for (unsigned i = 0; i < queued; ++i) if ((!active_thread||input_events[i].target==active_thread)&&input_events[i].genuine == bool(hardware) &&
-        (!filter || queue[i].hwnd == filter) &&
+        (!filter || (thread_only ? queue[i].hwnd == 0 : queue[i].hwnd == filter)) &&
         ((!minimum && !maximum) || (queue[i].message >= minimum && queue[i].message <= maximum))) {
         if(!hardware){
             struct Receive final:Win98MessageMetadata::PostedEnvironment{
@@ -6173,7 +6174,7 @@ bool PeekMessage(Message *out, HWND filter, unsigned minimum, unsigned maximum, 
     // of one level front to back. With one screen for all windows the order
     // is visible: a parent without WS_CLIPCHILDREN erases over its children,
     // so they have to paint after it.
-    if(paint&&((!minimum&&!maximum)||(minimum<=0xf&&maximum>=0xf)))
+    if(!thread_only&&paint&&((!minimum&&!maximum)||(minimum<=0xf&&maximum>=0xf)))
         if(const HWND h=NextPaintWindow(Desktop,filter,0))
         {USER_TRACE("PEEKPAINT hwnd=%u filter=%u\n",h,filter);TakeInternalPaint(h);*out={h,0xf,0,0,MessageClock(),(short)processed_position,(short)(processed_position>>16)};return true;}
     return false;
@@ -7593,6 +7594,7 @@ InputPacket CaptureKey(unsigned vk, unsigned character, bool down, unsigned scan
 // must not fix the release on the window that held the capture before.
 bool InputPacketMatches(const InputPacket &p, HWND filter, unsigned minimum, unsigned maximum)
 {
+    if (filter == 0xffffffffu) return false;
     if (PopupSession() || FrameTrackActive()) return true;
     unsigned candidates[4] = {};
     unsigned count = 0;
